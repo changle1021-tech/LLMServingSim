@@ -82,6 +82,9 @@ objects and mismatched dimension counts are errors.
   values are omitted and every instance shares one hardware label. Supplying
   either common value therefore describes a custom link without silently
   adding the measured hardware's operation curves.
+- `--network-backend ns3` never inherits the operation map: these curves are
+  analytical Ring timing overrides with no packet-level equivalent. An explicit
+  nonempty map is still rejected for ns-3; `{}` is accepted.
 
 The bundled RTXPRO6000 Qwen3-32B TP2 and Qwen3-30B DP2/EP2 examples use this
 default path: their cluster configs omit `link_bw`, `link_latency` and
