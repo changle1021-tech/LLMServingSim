@@ -2,6 +2,12 @@
 
 LLMServingSim simulator core. Run as `python -m serving --cluster-config <...> [...]`.
 
+The ns-3 backend follows the analytical frontend's controller/follower and
+iteration-completion protocol. The frontend pins its congestion-control mode
+(DCQCN by default), inherits only the common link from `hardware.yaml`, and
+refuses a nonzero `ns3.host_dispatch_latency_ns` under async scheduling. See the
+[ns-3 backend guide](../docs/docs/simulator/ns3-backend.md).
+
 When comparing a new DP benchmark, match each instance's KV pool to the
 corresponding complete `kv_cache.capacity.per_engine` observation, not the
 frontend's aggregate block count. This does not change the simulator's memory

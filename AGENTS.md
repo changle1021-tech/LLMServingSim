@@ -1218,7 +1218,10 @@ nor an explicit `collective_links` key is supplied, and every instance shares
 one hardware label. An explicit map replaces the hardware map; `{}` disables
 it. This precedence must remain idempotent across both config readers, so a
 hypothetical explicit interconnect never silently gains the measured card's
-operation curves.
+operation curves. Both readers pass the network backend: ns-3 inherits the
+common link only and never the operation map, while an explicit nonempty map
+is still rejected for ns-3. An inherited common `link_bw` is an analytical
+Ring fit; the ns-3 default mesh uses it as a physical rate only with a warning.
 
 The RTXPRO6000 Qwen3-32B TP2 and Qwen3-30B DP2/EP2 examples omit all three
 link keys and consume the measured operation defaults automatically. Their
@@ -2186,6 +2189,37 @@ multiple instances with the same `dp_group`.
 - `astra-sim/inputs/network/network.yml` — topology and bandwidth
 - `astra-sim/inputs/system/system.json` — scheduling policy and memory bandwidth
 - `astra-sim/inputs/memory/memory_expansion.json` — remote (CPU) memory config
+
+### Instance completion across network backends
+
+The analytical and ns-3 serving drivers share the head/tail completion contract.
+Before reporting a tail rank's iteration, check every rank in that instance:
+its iteration must be later than the target, or equal to the target with
+`is_finished` set. Checking only the boundary ranks can retire a batch while
+a middle rank still runs its local tail. Requiring all ranks to be idle would
+instead block PP lookahead. Keep the barrier local to the instance, preserve
+head-rank admission, and rebuild the ns-3 executable after changing its driver.
+Keep the ns-3 serving loop in its existing `AstraSimNetwork.cc` entry point;
+follow the analytical frontend's handshake and isolate optional host-delay handling.
+Validate with a slower middle rank and with a managed rank already executing
+the next iteration; completion must wait only for the target iteration.
+
+### ns-3 packet settings
+
+`ns3_config.py` pins `CC_MODE` rather than trusting the ns-3 template: an
+unimplemented mode silently disables rate control. The default is DCQCN (`1`);
+`ns3.config.CC_MODE` accepts only the modes `RdmaHw` implements (1, 3, 7, 8, 10).
+Record the effective mode, payload and `L2_CHUNK_SIZE` in `network_manifest.json`.
+Without switches there is no ECN marking, so congestion control has no signal.
+`scripts/ns3-collective-probe.py` keeps the config's packet settings and the
+serving defaults; it removes only the host handoff. A probe at other packet
+settings does not describe that serving run.
+
+`ns3.host_dispatch_latency_ns` is a synchronous-scheduling measurement.
+Async scheduling already models overlapped host work through one-step
+admission lag, so a nonzero delay with any async instance is refused rather
+than charged twice. The delay is implemented only in the ns-3 driver; keep it
+zero when comparing ns-3 against the analytical backend.
 
 ### Working directory
 Run `python -m serving` from the repository root. The entry point changes cwd

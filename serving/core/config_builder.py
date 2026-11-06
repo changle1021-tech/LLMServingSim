@@ -315,7 +315,8 @@ def _sync_system_collective_dims(system_config_path, instances):
 
 
 # parse cluster configuration from JSON file and build config file for astra-sim
-def build_cluster_config(astra_sim, cluster_config_path, enable_local_offloading=False, enable_attn_offloading=False, inputs_root=None):
+def build_cluster_config(astra_sim, cluster_config_path, enable_local_offloading=False, enable_attn_offloading=False, inputs_root=None,
+                         network_backend="analytical"):
     # Relative paths are read from the repo root, one level out of astra-sim,
     # which is the cwd by now. An absolute path is already complete --
     # ``__main__._cluster_config_path`` has always honoured that, and this
@@ -337,7 +338,10 @@ def build_cluster_config(astra_sim, cluster_config_path, enable_local_offloading
     # npu_mem are hardware facts, and a config that omits them inherits the
     # measured values rather than being rejected. An explicit value always
     # wins, and a gap with nothing measured to fill it raises here.
-    cluster_config = apply_hardware_defaults(cluster_config)
+    # ns-3 has no packet-level equivalent of the analytical per-operation
+    # timing map, so it inherits only the common link.
+    cluster_config = apply_hardware_defaults(
+        cluster_config, inherit_collective_links=(network_backend == "analytical"))
 
     inputs_root, network_config_path, system_config_path, memory_config_path = (
         _prepare_input_config_paths(astra_sim, inputs_root)

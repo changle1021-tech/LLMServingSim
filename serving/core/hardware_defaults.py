@@ -124,8 +124,13 @@ def _missing(hardware: str, key: str, why: str) -> str:
 _said: set = set()
 
 
-def apply_hardware_defaults(cluster_config: dict, logger=None) -> dict:
+def apply_hardware_defaults(cluster_config: dict, logger=None,
+                            inherit_collective_links=True) -> dict:
     """Fill missing hardware facts in place and return the config.
+
+    ``inherit_collective_links=False`` leaves the optional per-operation map
+    out. The ns-3 backend passes it: those curves are analytical Ring timing
+    overrides and have no packet-level equivalent.
 
     Idempotent: a config already filled by an earlier call is unchanged, which
     matters because the cluster config is loaded twice per run.
@@ -215,7 +220,8 @@ def apply_hardware_defaults(cluster_config: dict, logger=None) -> dict:
     # inherited. A hypothetical explicit link must not quietly acquire this
     # hardware's measured collective curves. An explicit map (including {})
     # replaces the hardware map; omitted fields fall back to the common link.
-    if ("collective_links" not in cluster_config
+    if (inherit_collective_links
+            and "collective_links" not in cluster_config
             and cluster_config.get("link_bw") is None
             and cluster_config.get("link_latency") is None and len(labels) == 1):
         hw = next(iter(labels))

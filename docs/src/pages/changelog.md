@@ -26,10 +26,21 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
 
 ### Fixed
 
+- Pin the ns-3 congestion-control mode instead of inheriting the template's
+  `CC_MODE 12`, which `RdmaHw` does not implement and which silently disabled
+  rate control. The default is DCQCN; `ns3.config.CC_MODE` accepts 1, 3, 7, 8
+  or 10, and the run manifest records the effective mode and packet settings.
+  ns-3 results produced with the old template ran without congestion control
+  on switched topologies; rerun them.
+- Stop ns-3 runs from inheriting `hardware.yaml`'s per-operation
+  `collective_links`, which made configs that omit link settings fail. ns-3
+  inherits the common link only and warns that an inherited `link_bw` is an
+  analytical Ring fit used as a physical rate.
 - State the MIT License in the website footer and contributor welcome page,
   matching the repository's `LICENSE`; both previously said Apache 2.0.
-- Delay an ASTRA-Sim instance's tail-rank completion report until every rank
-  has completed the same workload iteration. Rank-local work after the final
+- Delay an ASTRA-Sim instance's tail-rank completion report in both analytical
+  and ns-3 backends until every rank has completed the same workload iteration.
+  Rebuild the ns-3 executable to apply the fix. Rank-local work after the final
   TP collective can no longer let faster boundary ranks retire a batch, free
   its scheduler state and under-report latency while a middle rank is still
   running. PP lookahead remains available because ranks already executing a
