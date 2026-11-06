@@ -1056,6 +1056,9 @@ Validate every reported `bench/examples` statistic. Reusing broader measured
 data can improve one model and worsen another; neither sampling families nor
 the mean/max summaries establish generalization to unseen distributions.
 
+The DeepSeek-V4.1 Flash H100 bundle contains synthetic latency tables and a
+theoretical FlashMLA KV page budget for TP1/DP16/EP16.
+
 ## Architecture catalogs
 
 `models/<model_type>.yaml` describes one vLLM model family's class

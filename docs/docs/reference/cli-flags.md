@@ -46,7 +46,7 @@ matching runtime knobs per `instances[i]`; see
 
 | Flag | Choices | Default | Description |
 | --- | --- | --- | --- |
-| `--request-routing-policy` | `LOAD` / `RR` / `RAND` / `CUSTOM` | `LOAD` | Cross-instance request routing. `CUSTOM` requires implementing the hook in `serving/core/router.py`; its shipped stub raises `NotImplementedError` |
+| `--request-routing-policy` | `LOAD` / `SESSION` / `RR` / `RAND` / `CUSTOM` | `LOAD` | Cross-instance request routing. `SESSION` uses `LOAD` on the first turn and keeps later turns on the same prefill instance. `CUSTOM` requires implementing the hook in `serving/core/router.py`; its shipped stub raises `NotImplementedError` |
 | `--expert-routing-policy` | `BALANCED` / `RR` / `RAND` / `CUSTOM` | `BALANCED` | MoE expert token routing. `CUSTOM` reads the **measured** distinct-expert count from `--gate-stats` instead of deriving it from a uniform gate |
 | `--gate-stats` | path | `None` | A `gate_stats.json` (or its benchmark directory) recorded by [`bench run --record-gate-stats`](/docs/reference/bench-cli), used only with `--expert-routing-policy CUSTOM`. It supplies observed distinct-expert counts, not a latency coefficient or arbitrary load histogram. Relative paths resolve against the repo root. Missing, unreadable or mismatched files warn and fall back to `BALANCED`; see [MoE expert routing](/docs/simulator/moe-expert-routing) |
 | `--enable-block-copy` / `--no-enable-block-copy` **(per-instance)** | bool | `True` | Reuse rows across matching block/site sequences. Exact for deterministic BALANCED/RR routing at a fixed shape; RAND copying suppresses per-layer variation. Contextual profiles disable reuse |

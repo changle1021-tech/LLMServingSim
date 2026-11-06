@@ -59,6 +59,9 @@ The catalog and source config are included, but no Kimi performance bundle
 is committed. Ordinary `python -m serving` has no duration-replay flag and
 cannot use this path for scheduler capacity admission.
 
+DeepSeek-V4.1 Flash uses [per-group KV pages, window recycling, and local prefix reuse](../docs/docs/simulator/request-lifecycle.md#deepseek-v41-flash-kv-pool-capacity)
+on the synthetic H100 TP1/DP16/EP16 profile.
+
 ## Layout
 
 ```text

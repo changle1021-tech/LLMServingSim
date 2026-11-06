@@ -40,13 +40,13 @@ class Router:
             self._select_instance = self._rr_select
         elif self.routing_policy == "RAND":
             self._select_instance = self._rand_select
-        elif self.routing_policy == "LOAD":
+        elif self.routing_policy in ("LOAD", "SESSION"):
             self._select_instance = self._least_load_select
         elif self.routing_policy == "CUSTOM":
             self._select_instance = self._custom_select
         else:
             raise ValueError(f"Unknown routing_policy '{routing_policy}'. "
-                             "Supported: RR, RAND, LOAD, CUSTOM")
+                             "Supported: RR, RAND, LOAD, SESSION, CUSTOM")
         self.logger = get_logger(self.__class__)
 
     # -----------------------------------------------------------------------
@@ -198,7 +198,15 @@ class Router:
             if req_data['arrival_time_ns'] > current_time_ns:
                 break
 
-            instance_id = self._select_instance(self.prefill_schedulers, "prefill")
+            session = None
+            if self.routing_policy == 'SESSION' and 'session_id' in req_data:
+                session = self._deferred_sessions[req_data['session_id']]
+            if session is not None and 'prefill_instance' in session:
+                instance_id = session['prefill_instance']
+            else:
+                instance_id = self._select_instance(self.prefill_schedulers, "prefill")
+                if session is not None:
+                    session['prefill_instance'] = instance_id
             sched = self.prefill_schedulers[instance_id]
 
             if sched.enable_prefix_caching:

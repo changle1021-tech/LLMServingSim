@@ -37,7 +37,7 @@ class Scheduler:
                  enable_chunked_prefill=False,
                  long_prefill_token_threshold=0, cxl_mem=0, ep_size=1, kv_cache_dtype='auto',
                  npu_memory_utilization=1.0, reserve_full_isl=True,
-                 acceptance_model=None, async_scheduling=True):
+                 acceptance_model=None, async_scheduling=True, native_page_pool=None):
         self.model = model
         self.config = get_config(model)
         self.node_id = node_id
@@ -52,6 +52,7 @@ class Scheduler:
         self.start_npu = start_npu
         self.pd_type = pd_type
         self.enable_prefix_caching = enable_prefix_caching
+        self._grouped_kv = native_page_pool is not None and bool(native_page_pool.groups)
         self.enable_prefix_sharing = enable_prefix_sharing
         self.enable_chunked_prefill = enable_chunked_prefill
         self.prefix_storage = prefix_storage
@@ -73,7 +74,8 @@ class Scheduler:
         # under ``configs/model/`` is on it, and a snapshot of a list that moves
         # every release would drift silently, so adding one from that list means
         # revisiting this. It matters only for ``_async_adds_a_batch``.
-        self._uses_v2_model_runner = (not _is_moe) and (not _is_hybrid)
+        self._uses_v2_model_runner = (not self._grouped_kv if native_page_pool
+                                      else not _is_moe and not _is_hybrid)
         self._needs_mamba_aligned_split = bool(enable_prefix_caching) and _is_hybrid
         if self._needs_mamba_aligned_split and not enable_chunked_prefill:
             # vLLM asserts this, in the same block that picks "align"
@@ -140,7 +142,8 @@ class Scheduler:
                                   pp_size=pp_size, kv_cache_dtype=kv_cache_dtype,
                                   npu_memory_utilization=npu_memory_utilization,
                                   num_speculative_tokens=(
-                                      acceptance_model.N if acceptance_model else 0))
+                                      acceptance_model.N if acceptance_model else 0),
+                                  native_page_pool=native_page_pool)
         self.kv = self.memory.kv
 
         self.logger = get_logger(self.__class__, node_id=node_id, instance_id=instance_id)
@@ -674,6 +677,10 @@ class Scheduler:
                 prompt_t += num_new
                 if self.enable_prefix_caching:
                     self.kv.cache_blocks(req, req.num_computed_tokens)
+            elif (self._grouped_kv and self.enable_prefix_caching
+                  and req.num_computed_tokens < req.num_tokens_reached):
+                # A one-token catch-up chunk can complete a cacheable page.
+                self.kv.cache_blocks(req, req.num_computed_tokens)
 
             # A token is produced exactly when the request has caught up to the
             # length it had reached. A resumed request recomputing its history

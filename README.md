@@ -15,6 +15,8 @@ A Unified Simulator for Heterogeneous and Disaggregated LLM Serving Infrastructu
 
 ## Latest News
 
+- **DeepSeek-V4.1 Flash** simulation supports [runtime KV page allocation and agentic workloads](https://llmservingsim.ai/docs/simulator/request-lifecycle#deepseek-v41-flash-kv-pool-capacity).
+
 - **[In progress]** Porting the **entire simulator to Rust**, including an **in-house network backend** replacing ASTRA-Sim, for faster simulation, improved communication-model accuracy, and broader network topology support.
 - **[In progress]** Expanding **end-to-end validation** for existing model catalogs — DeepSeek, GLM, Kimi, MiniMax, Qwen3.8, and more.
 - [2026/10] **vLLM 0.31.0 / CUDA 13 update** — **~7x faster end-to-end profiling**, Kimi-K3 model catalog, bug fixes, and improved Llama/Qwen accuracy with refreshed profiles and benchmarks. ([#77](https://github.com/casys-kaist/LLMServingSim/pull/77))

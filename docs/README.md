@@ -68,6 +68,7 @@ Distinguish accepted arguments from applied behavior and explicit refusals.
 | Collective measurement, units and configuration precedence | [Adding hardware](docs/profiler/adding-hardware.md) and [cluster configuration](docs/reference/cluster-config.md) |
 | Recorded backend, per-engine KV capacity and serving graph observations | [Bench CLI](docs/reference/bench-cli.md) |
 | Flat benchmark inputs, workload generation and agentic simulation boundaries | [ShareGPT generator](docs/workloads/sharegpt-generators.md) and [agentic sessions](docs/workloads/agentic-sessions.md) |
+| DeepSeek-V4.1 Flash capacity checks and runtime KV contention | [Request lifecycle](docs/simulator/request-lifecycle.md#deepseek-v41-flash-kv-pool-capacity) |
 | Kimi/native DeepSeek duration replay versus ordinary serving | [Trace generation](docs/simulator/trace-generation.md) |
 | Logical bytes, native MoE payloads and unsupported traffic/capacity claims | [Trace format](docs/reference/trace-format.md) |
 | Per-instance completion barriers and PP lookahead in analytical and ns-3 backends | [Parallelism mechanics](docs/simulator/parallelism-mechanics.md#instance-completion-across-ranks) |

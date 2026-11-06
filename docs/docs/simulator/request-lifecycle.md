@@ -259,6 +259,36 @@ sub-request *N* triggers `router.notify_request_completed`, which:
 `Router.has_deferred_sessions()` keeps the main loop from exiting
 early while sessions are still in flight.
 
+## DeepSeek-V4.1 Flash KV pool capacity
+
+The synthetic H100 TP1/PP1/DP16/EP16 profile uses a rank-local FlashMLA page
+pool. The scheduler allocates KV as a request grows. It recycles expired
+sliding-window pages and frees private compressor state when a request
+completes or is preempted. Startup checks that each request fits the pool and
+profile context limit. A pool smaller than the full-concurrency bound emits a
+warning, and the scheduler handles contention at runtime.
+
+With Model Runner V1 and prefix caching, completed pages can be reused on their
+original rank. Workloads provide complete `input_tok_ids` for each turn.
+Providing `output_tok_ids` also lets later turns match cached generated tokens.
+Agentic workloads can use the `SESSION` routing policy to keep turns on the same
+instance. Length-only workloads use `--no-enable-prefix-caching`. The profile
+uses synthetic H100 latencies and a theoretical page budget.
+
+The two-turn fixture reuses 64 prompt tokens after a 5 ms tool delay:
+
+```bash
+python -m serving \
+  --cluster-config configs/cluster/h100_deepseek_v41_dp16_ep16.json \
+  --network-backend analytical --enable-prefix-caching \
+  --request-routing-policy SESSION \
+  --dataset workloads/deepseek-v41-flash-prefix-cache-smoke.jsonl --num-reqs 1
+```
+
+For P/D separation, the trace records KV traffic at SWA and compressed-cache
+write boundaries. In the H100 TP8/PP2 example, Chakra sends those bytes to
+logical receivers attached to the same switches as the matching decode ranks.
+
 ## What's next
 
 - **[Continuous batching](./scheduling/continuous-batching)** -

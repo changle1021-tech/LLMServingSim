@@ -7,6 +7,11 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
 
 ### Added
 
+- Support DeepSeek-V4.1 Flash profiling, mHC sequence-parallel attention,
+  P/D KV transfers, and grouped FlashMLA KV pages on H100 TP1/DP16/EP16.
+  The synthetic H100 profile supports local prefix reuse and window-page
+  recycling. See the [request lifecycle](https://llmservingsim.ai/docs/simulator/request-lifecycle#deepseek-v41-flash-kv-pool-capacity).
+
 - Introduce [Simthesizer](https://simthesizer.ai/), a sibling project for
   coding-agent-driven simulator development, on the website's landing page.
   An equal-width split below the LLMServingSim hero presents LLMServingSim 2.0

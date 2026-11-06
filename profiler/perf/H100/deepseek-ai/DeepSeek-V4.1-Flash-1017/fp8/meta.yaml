@@ -1,0 +1,966 @@
+profiler_version: 1.0.0
+synthetic: true
+note: Synthetic H100 roofline estimate for simulation/network testing; NOT Kineto-measured.
+gpu: NVIDIA H100 80GB HBM3 (synthetic)
+hardware: H100
+architecture: deepseek_v41
+architecture_sha256: dc0d154920a43492fdbc2c28c283419000f6e41dbb92d52c2c662763549da5f5
+model: deepseek-ai/DeepSeek-V4.1-Flash-1017
+variant: fp8
+tp_degrees:
+- 1
+- 2
+- 4
+- 8
+engram_execution:
+  per_tp:
+    '1':
+      wkv_tp_size: 1
+      effective_edp_size: 1
+    '2':
+      wkv_tp_size: 2
+      effective_edp_size: 1
+    '4':
+      wkv_tp_size: 4
+      effective_edp_size: 1
+    '8':
+      wkv_tp_size: 8
+      effective_edp_size: 1
+per_tp:
+  '1':
+    native_memory:
+      schema: native-v41-shared-page-pool
+      source: theoretical_vllm_v031_h100_flashmla
+      model_config_sha256: d7637228d27528f6bd259781b5a27258068f50bf637c9c83aab784d81579669d
+      scope:
+        tp_size: 1
+        pp_size: 1
+        dp_size: 16
+        ep_size: 16
+        runner: v1
+        block_size: 16
+        max_model_len: 8192
+        max_num_seqs: 128
+        max_num_batched_tokens: 2048
+        enable_chunked_prefill: true
+        kv_cache_dtype: auto
+      resident_gpu_bytes: 29062500000
+      kv_arena_budget_bytes: 17230266368
+      operator_weight_bytes:
+      - input_projections: 10813440
+        q_b_proj: 47185920
+        output_projections: 38797312
+        engram_wkv: 26214400
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 47185920
+        output_projections: 38797312
+        engram_wkv: 26214400
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 47185920
+        output_projections: 38797312
+        engram_wkv: 26214400
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 47185920
+        output_projections: 38797312
+        engram_wkv: 26214400
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 47185920
+        output_projections: 38797312
+        engram_wkv: 26214400
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 47185920
+        output_projections: 38797312
+        engram_wkv: 26214400
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 47185920
+        output_projections: 38797312
+        engram_wkv: 26214400
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 47185920
+        output_projections: 38797312
+        engram_wkv: 26214400
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 47185920
+        output_projections: 38797312
+        engram_wkv: 26214400
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 47185920
+        output_projections: 38797312
+        engram_wkv: 26214400
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 47185920
+        output_projections: 38797312
+        engram_wkv: 26214400
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 47185920
+        output_projections: 38797312
+        engram_wkv: 26214400
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 47185920
+        output_projections: 38797312
+        engram_wkv: 26214400
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 47185920
+        output_projections: 38797312
+        engram_wkv: 26214400
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 47185920
+        output_projections: 38797312
+        engram_wkv: 26214400
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 47185920
+        output_projections: 38797312
+        engram_wkv: 26214400
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 47185920
+        output_projections: 38797312
+        engram_wkv: 26214400
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 47185920
+        output_projections: 38797312
+        engram_wkv: 26214400
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 47185920
+        output_projections: 38797312
+        engram_wkv: 26214400
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 47185920
+        output_projections: 38797312
+        engram_wkv: 26214400
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 47185920
+        output_projections: 38797312
+        engram_wkv: 26214400
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 47185920
+        output_projections: 38797312
+        engram_wkv: 26214400
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 47185920
+        output_projections: 38797312
+        engram_wkv: 26214400
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 47185920
+        output_projections: 38797312
+        engram_wkv: 26214400
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 47185920
+        output_projections: 38797312
+        engram_wkv: 26214400
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 47185920
+        output_projections: 38797312
+        engram_wkv: 26214400
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 47185920
+        output_projections: 38797312
+        engram_wkv: 26214400
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 47185920
+        output_projections: 38797312
+        engram_wkv: 26214400
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 47185920
+        output_projections: 38797312
+        engram_wkv: 26214400
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 47185920
+        output_projections: 38797312
+        engram_wkv: 26214400
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 47185920
+        output_projections: 38797312
+        engram_wkv: 26214400
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 47185920
+        output_projections: 38797312
+        engram_wkv: 26214400
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 47185920
+        output_projections: 38797312
+        engram_wkv: 26214400
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 47185920
+        output_projections: 38797312
+        engram_wkv: 26214400
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 47185920
+        output_projections: 38797312
+        engram_wkv: 26214400
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 47185920
+        output_projections: 38797312
+        engram_wkv: 26214400
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 47185920
+        output_projections: 38797312
+        engram_wkv: 26214400
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 47185920
+        output_projections: 38797312
+        engram_wkv: 26214400
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 47185920
+        output_projections: 38797312
+        engram_wkv: 26214400
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 47185920
+        output_projections: 38797312
+        engram_wkv: 26214400
+        moe: 511023513
+  '2':
+    native_memory:
+      schema: native-v41-shared-page-pool
+      source: native_worker_tensor_inventory
+      model_config_sha256: d7637228d27528f6bd259781b5a27258068f50bf637c9c83aab784d81579669d
+      scope:
+        tp_size: 2
+        pp_size: 1
+        dp_size: 8
+        ep_size: 16
+        runner: v1
+        block_size: 16
+        max_model_len: 8192
+        max_num_seqs: 128
+        max_num_batched_tokens: 2048
+        enable_prefix_caching: false
+        enable_chunked_prefill: true
+        kv_cache_dtype: auto
+      resident_gpu_bytes: 24062500000
+      native_pages: 262913
+      page_stride_bytes: 65536
+      arena_bytes: 17230266368
+      operator_weight_bytes:
+      - input_projections: 10813440
+        q_b_proj: 23592960
+        output_projections: 22020096
+        engram_wkv: 13107200
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 23592960
+        output_projections: 22020096
+        engram_wkv: 13107200
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 23592960
+        output_projections: 22020096
+        engram_wkv: 13107200
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 23592960
+        output_projections: 22020096
+        engram_wkv: 13107200
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 23592960
+        output_projections: 22020096
+        engram_wkv: 13107200
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 23592960
+        output_projections: 22020096
+        engram_wkv: 13107200
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 23592960
+        output_projections: 22020096
+        engram_wkv: 13107200
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 23592960
+        output_projections: 22020096
+        engram_wkv: 13107200
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 23592960
+        output_projections: 22020096
+        engram_wkv: 13107200
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 23592960
+        output_projections: 22020096
+        engram_wkv: 13107200
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 23592960
+        output_projections: 22020096
+        engram_wkv: 13107200
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 23592960
+        output_projections: 22020096
+        engram_wkv: 13107200
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 23592960
+        output_projections: 22020096
+        engram_wkv: 13107200
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 23592960
+        output_projections: 22020096
+        engram_wkv: 13107200
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 23592960
+        output_projections: 22020096
+        engram_wkv: 13107200
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 23592960
+        output_projections: 22020096
+        engram_wkv: 13107200
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 23592960
+        output_projections: 22020096
+        engram_wkv: 13107200
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 23592960
+        output_projections: 22020096
+        engram_wkv: 13107200
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 23592960
+        output_projections: 22020096
+        engram_wkv: 13107200
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 23592960
+        output_projections: 22020096
+        engram_wkv: 13107200
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 23592960
+        output_projections: 22020096
+        engram_wkv: 13107200
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 23592960
+        output_projections: 22020096
+        engram_wkv: 13107200
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 23592960
+        output_projections: 22020096
+        engram_wkv: 13107200
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 23592960
+        output_projections: 22020096
+        engram_wkv: 13107200
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 23592960
+        output_projections: 22020096
+        engram_wkv: 13107200
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 23592960
+        output_projections: 22020096
+        engram_wkv: 13107200
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 23592960
+        output_projections: 22020096
+        engram_wkv: 13107200
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 23592960
+        output_projections: 22020096
+        engram_wkv: 13107200
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 23592960
+        output_projections: 22020096
+        engram_wkv: 13107200
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 23592960
+        output_projections: 22020096
+        engram_wkv: 13107200
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 23592960
+        output_projections: 22020096
+        engram_wkv: 13107200
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 23592960
+        output_projections: 22020096
+        engram_wkv: 13107200
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 23592960
+        output_projections: 22020096
+        engram_wkv: 13107200
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 23592960
+        output_projections: 22020096
+        engram_wkv: 13107200
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 23592960
+        output_projections: 22020096
+        engram_wkv: 13107200
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 23592960
+        output_projections: 22020096
+        engram_wkv: 13107200
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 23592960
+        output_projections: 22020096
+        engram_wkv: 13107200
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 23592960
+        output_projections: 22020096
+        engram_wkv: 13107200
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 23592960
+        output_projections: 22020096
+        engram_wkv: 13107200
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 23592960
+        output_projections: 22020096
+        engram_wkv: 13107200
+        moe: 511023513
+      groups:
+      - kind: CircularBufferSpec
+        block_size: 16
+        max_blocks_per_request: 4
+      - kind: MLAAttentionSpec
+        block_size: 16
+        max_blocks_per_request: 512
+      - kind: MLAAttentionSpec
+        block_size: 16
+        max_blocks_per_request: 512
+      - kind: SlidingWindowMLASpec
+        block_size: 16
+        max_blocks_per_request: 512
+      - kind: SlidingWindowMLASpec
+        block_size: 16
+        max_blocks_per_request: 512
+  '4':
+    native_memory:
+      schema: native-v41-shared-page-pool
+      source: native_worker_tensor_inventory
+      model_config_sha256: d7637228d27528f6bd259781b5a27258068f50bf637c9c83aab784d81579669d
+      scope:
+        tp_size: 4
+        pp_size: 1
+        dp_size: 4
+        ep_size: 16
+        runner: v1
+        block_size: 16
+        max_model_len: 8192
+        max_num_seqs: 128
+        max_num_batched_tokens: 2048
+        enable_prefix_caching: false
+        enable_chunked_prefill: true
+        kv_cache_dtype: auto
+      resident_gpu_bytes: 21562500000
+      native_pages: 262913
+      page_stride_bytes: 65536
+      arena_bytes: 17230266368
+      operator_weight_bytes:
+      - input_projections: 10813440
+        q_b_proj: 11796480
+        output_projections: 13631488
+        engram_wkv: 6553600
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 11796480
+        output_projections: 13631488
+        engram_wkv: 6553600
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 11796480
+        output_projections: 13631488
+        engram_wkv: 6553600
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 11796480
+        output_projections: 13631488
+        engram_wkv: 6553600
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 11796480
+        output_projections: 13631488
+        engram_wkv: 6553600
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 11796480
+        output_projections: 13631488
+        engram_wkv: 6553600
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 11796480
+        output_projections: 13631488
+        engram_wkv: 6553600
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 11796480
+        output_projections: 13631488
+        engram_wkv: 6553600
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 11796480
+        output_projections: 13631488
+        engram_wkv: 6553600
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 11796480
+        output_projections: 13631488
+        engram_wkv: 6553600
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 11796480
+        output_projections: 13631488
+        engram_wkv: 6553600
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 11796480
+        output_projections: 13631488
+        engram_wkv: 6553600
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 11796480
+        output_projections: 13631488
+        engram_wkv: 6553600
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 11796480
+        output_projections: 13631488
+        engram_wkv: 6553600
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 11796480
+        output_projections: 13631488
+        engram_wkv: 6553600
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 11796480
+        output_projections: 13631488
+        engram_wkv: 6553600
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 11796480
+        output_projections: 13631488
+        engram_wkv: 6553600
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 11796480
+        output_projections: 13631488
+        engram_wkv: 6553600
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 11796480
+        output_projections: 13631488
+        engram_wkv: 6553600
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 11796480
+        output_projections: 13631488
+        engram_wkv: 6553600
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 11796480
+        output_projections: 13631488
+        engram_wkv: 6553600
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 11796480
+        output_projections: 13631488
+        engram_wkv: 6553600
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 11796480
+        output_projections: 13631488
+        engram_wkv: 6553600
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 11796480
+        output_projections: 13631488
+        engram_wkv: 6553600
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 11796480
+        output_projections: 13631488
+        engram_wkv: 6553600
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 11796480
+        output_projections: 13631488
+        engram_wkv: 6553600
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 11796480
+        output_projections: 13631488
+        engram_wkv: 6553600
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 11796480
+        output_projections: 13631488
+        engram_wkv: 6553600
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 11796480
+        output_projections: 13631488
+        engram_wkv: 6553600
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 11796480
+        output_projections: 13631488
+        engram_wkv: 6553600
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 11796480
+        output_projections: 13631488
+        engram_wkv: 6553600
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 11796480
+        output_projections: 13631488
+        engram_wkv: 6553600
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 11796480
+        output_projections: 13631488
+        engram_wkv: 6553600
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 11796480
+        output_projections: 13631488
+        engram_wkv: 6553600
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 11796480
+        output_projections: 13631488
+        engram_wkv: 6553600
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 11796480
+        output_projections: 13631488
+        engram_wkv: 6553600
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 11796480
+        output_projections: 13631488
+        engram_wkv: 6553600
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 11796480
+        output_projections: 13631488
+        engram_wkv: 6553600
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 11796480
+        output_projections: 13631488
+        engram_wkv: 6553600
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 11796480
+        output_projections: 13631488
+        engram_wkv: 6553600
+        moe: 511023513
+      groups:
+      - kind: CircularBufferSpec
+        block_size: 16
+        max_blocks_per_request: 4
+      - kind: MLAAttentionSpec
+        block_size: 16
+        max_blocks_per_request: 512
+      - kind: MLAAttentionSpec
+        block_size: 16
+        max_blocks_per_request: 512
+      - kind: SlidingWindowMLASpec
+        block_size: 16
+        max_blocks_per_request: 512
+      - kind: SlidingWindowMLASpec
+        block_size: 16
+        max_blocks_per_request: 512
+  '8':
+    native_memory:
+      schema: native-v41-shared-page-pool
+      source: native_worker_tensor_inventory
+      model_config_sha256: d7637228d27528f6bd259781b5a27258068f50bf637c9c83aab784d81579669d
+      scope:
+        tp_size: 8
+        pp_size: 1
+        dp_size: 2
+        ep_size: 16
+        runner: v1
+        block_size: 16
+        max_model_len: 8192
+        max_num_seqs: 128
+        max_num_batched_tokens: 2048
+        enable_prefix_caching: false
+        enable_chunked_prefill: true
+        kv_cache_dtype: auto
+      resident_gpu_bytes: 20312500000
+      native_pages: 262913
+      page_stride_bytes: 65536
+      arena_bytes: 17230266368
+      operator_weight_bytes:
+      - input_projections: 10813440
+        q_b_proj: 5898240
+        output_projections: 9437184
+        engram_wkv: 3276800
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 5898240
+        output_projections: 9437184
+        engram_wkv: 3276800
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 5898240
+        output_projections: 9437184
+        engram_wkv: 3276800
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 5898240
+        output_projections: 9437184
+        engram_wkv: 3276800
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 5898240
+        output_projections: 9437184
+        engram_wkv: 3276800
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 5898240
+        output_projections: 9437184
+        engram_wkv: 3276800
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 5898240
+        output_projections: 9437184
+        engram_wkv: 3276800
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 5898240
+        output_projections: 9437184
+        engram_wkv: 3276800
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 5898240
+        output_projections: 9437184
+        engram_wkv: 3276800
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 5898240
+        output_projections: 9437184
+        engram_wkv: 3276800
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 5898240
+        output_projections: 9437184
+        engram_wkv: 3276800
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 5898240
+        output_projections: 9437184
+        engram_wkv: 3276800
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 5898240
+        output_projections: 9437184
+        engram_wkv: 3276800
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 5898240
+        output_projections: 9437184
+        engram_wkv: 3276800
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 5898240
+        output_projections: 9437184
+        engram_wkv: 3276800
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 5898240
+        output_projections: 9437184
+        engram_wkv: 3276800
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 5898240
+        output_projections: 9437184
+        engram_wkv: 3276800
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 5898240
+        output_projections: 9437184
+        engram_wkv: 3276800
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 5898240
+        output_projections: 9437184
+        engram_wkv: 3276800
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 5898240
+        output_projections: 9437184
+        engram_wkv: 3276800
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 5898240
+        output_projections: 9437184
+        engram_wkv: 3276800
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 5898240
+        output_projections: 9437184
+        engram_wkv: 3276800
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 5898240
+        output_projections: 9437184
+        engram_wkv: 3276800
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 5898240
+        output_projections: 9437184
+        engram_wkv: 3276800
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 5898240
+        output_projections: 9437184
+        engram_wkv: 3276800
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 5898240
+        output_projections: 9437184
+        engram_wkv: 3276800
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 5898240
+        output_projections: 9437184
+        engram_wkv: 3276800
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 5898240
+        output_projections: 9437184
+        engram_wkv: 3276800
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 5898240
+        output_projections: 9437184
+        engram_wkv: 3276800
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 5898240
+        output_projections: 9437184
+        engram_wkv: 3276800
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 5898240
+        output_projections: 9437184
+        engram_wkv: 3276800
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 5898240
+        output_projections: 9437184
+        engram_wkv: 3276800
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 5898240
+        output_projections: 9437184
+        engram_wkv: 3276800
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 5898240
+        output_projections: 9437184
+        engram_wkv: 3276800
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 5898240
+        output_projections: 9437184
+        engram_wkv: 3276800
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 5898240
+        output_projections: 9437184
+        engram_wkv: 3276800
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 5898240
+        output_projections: 9437184
+        engram_wkv: 3276800
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 5898240
+        output_projections: 9437184
+        engram_wkv: 3276800
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 5898240
+        output_projections: 9437184
+        engram_wkv: 3276800
+        moe: 511023513
+      - input_projections: 10813440
+        q_b_proj: 5898240
+        output_projections: 9437184
+        engram_wkv: 3276800
+        moe: 511023513
+      groups:
+      - kind: CircularBufferSpec
+        block_size: 16
+        max_blocks_per_request: 4
+      - kind: MLAAttentionSpec
+        block_size: 16
+        max_blocks_per_request: 512
+      - kind: MLAAttentionSpec
+        block_size: 16
+        max_blocks_per_request: 512
+      - kind: SlidingWindowMLASpec
+        block_size: 16
+        max_blocks_per_request: 512
+      - kind: SlidingWindowMLASpec
+        block_size: 16
+        max_blocks_per_request: 512

@@ -215,17 +215,20 @@ class BlockPool:
         num_blocks: pool size. For the NPU this comes from
             ``npu_mem.mem_size * npu_mem.mem_util - weight``, mirroring vLLM's
             ``requested_memory - non_kv_cache_memory``.
-        block_size: tokens per block. The NPU uses ``--block-size``; a lower
-            tier uses a multiple of it.
+        block_size: tokens per block for uniform pools, or None for a physical
+            page pool shared by groups with different token spans.
         bytes_per_block: KV bytes one block occupies *on this tier*. Per-rank
             for the NPU, full-cluster for CPU/CXL.
         enable_caching: when false, blocks are allocated and freed through the
             same free list but never hashed or indexed -- exactly what
             ``--no-enable-prefix-caching`` means in vLLM.
+        cache_duplicate_blocks: retain independently computed copies under a
+            common prefix key, as required by the grouped FlashMLA pool.
     """
 
     def __init__(self, tier, num_blocks, block_size, bytes_per_block,
-                 enable_caching=True, node_id=None, instance_id=None):
+                 enable_caching=True, node_id=None, instance_id=None,
+                 cache_duplicate_blocks=False):
         if not isinstance(num_blocks, int) or num_blocks <= 0:
             raise ValueError(
                 f"[BlockPool] {tier}: num_blocks must be a positive int, got {num_blocks}"
@@ -235,14 +238,14 @@ class BlockPool:
         self.block_size = block_size
         self.bytes_per_block = bytes_per_block
         self.enable_caching = enable_caching
+        self.cache_duplicate_blocks = cache_duplicate_blocks
 
         self.blocks = [KVCacheBlock(i) for i in range(num_blocks)]
         self.free_block_queue = FreeKVCacheBlockQueue(self.blocks)
-        # block_hash -> KVCacheBlock. vLLM keeps a hash -> {block_id: block}
-        # map because its block ids must stay stable for append-only block
-        # tables on the worker; the simulator has no worker, so a single block
-        # per hash is enough.
+        # Primary lookup; secondary copies are retained only by pools that
+        # model multiple physical pages for the same prefix key.
         self.cached_block_hash_to_block = {}
+        self.duplicate_cached_blocks = {}
 
         self.stats = PrefixCacheStats()
         self.logger = get_logger(self.__class__, node_id=node_id, instance_id=instance_id)
@@ -276,7 +279,10 @@ class BlockPool:
                 continue
             block_hash = block_hashes[i]
             block.block_hash = block_hash
-            self.cached_block_hash_to_block[block_hash] = block
+            if self.cache_duplicate_blocks and block_hash in self.cached_block_hash_to_block:
+                self.duplicate_cached_blocks.setdefault(block_hash, {})[block.block_id] = block
+            else:
+                self.cached_block_hash_to_block[block_hash] = block
 
     def cache_copy(self, block_hash):
         """Make ``block_hash`` resident on this tier as an unpinned copy.
@@ -333,6 +339,16 @@ class BlockPool:
         block_hash = block.block_hash
         if block_hash is None:
             return False
+        if copies := self.duplicate_cached_blocks.get(block_hash):
+            if self.cached_block_hash_to_block[block_hash] is block:
+                first = next(iter(copies))
+                self.cached_block_hash_to_block[block_hash] = copies.pop(first)
+            else:
+                del copies[block.block_id]
+            if not copies:
+                del self.duplicate_cached_blocks[block_hash]
+            block.reset_hash()
+            return True
         if self.cached_block_hash_to_block.get(block_hash) is not block:
             # A newer block took over this hash; leave the index alone.
             block.reset_hash()
@@ -388,6 +404,9 @@ class BlockPool:
         cached_and_free = sum(
             1 for b in self.cached_block_hash_to_block.values() if b.ref_cnt == 0
         )
+        cached_and_free += sum(
+            1 for copies in self.duplicate_cached_blocks.values() for b in copies.values() if b.ref_cnt == 0
+        )
         return (pinned + cached_and_free) * self.bytes_per_block
 
     def usage(self):
@@ -403,6 +422,7 @@ class BlockPool:
     def reset(self):
         """Drop the whole index and unpin everything."""
         self.cached_block_hash_to_block = {}
+        self.duplicate_cached_blocks = {}
         for block in self.blocks:
             block.ref_cnt = 0
             block.reset_hash()

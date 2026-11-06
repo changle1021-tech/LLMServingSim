@@ -2961,6 +2961,11 @@ simulator-side examples, and explain intentional changes in either direction.
 
 ## Testing & Validation
 
+DeepSeek-V4.1 Flash H100 grouped KV uses one rank-local FlashMLA page pool with
+private compressor state. Recycle expired SWA pages and keep completed prefix
+pages reference-counted. Check every request or session turn against its profile
+context limit and its peak demand on an empty pool.
+
 Published accuracy belongs to a fixed profile bundle, recorded benchmark and
 execution contract. Reproducing the committed examples does not certify a
 fresh-only acquisition from the latest profiler or every catalogued model.
