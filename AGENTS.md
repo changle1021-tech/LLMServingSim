@@ -174,6 +174,24 @@ an error, not first-wins, including a matching filename alongside another file's
 alias. Check all claims before choosing a catalog; a file's own alias is not
 a second claimant.
 
+GLM-5.3-Flash is separate from GLM-5: its wrapper/text config types are
+`glm5_next` / `glm5_next_text`, served by `glm5_next.yaml`. The source config's
+text stack has 34 KDA and 11 MLA layers, three dense MLP layers and 42 MoE
+layers with 288 experts/top-8; its mHC path uses four streams with a
+first/last-layer trace schedule. Weight quantization is FP8, while KDA/MLA
+activations and projection weights are BF16; mHC mixing parameters are FP32.
+Source-derived config, stack, decoder prefix/TP,
+catalog and logical/cache sizing support is text-only. Without live GPU coverage
+and an acquired profile bundle, do not claim measured latency accuracy or
+end-to-end readiness; vision timing and MTP, PP and SP remain uncertified.
+Prefix reuse requires contiguous token KV and a complete KDA state checkpoint
+at the same completed block boundary. Reserve private working and immutable
+checkpoint state separately; never infer snapshots at intermediate or
+rounded-down chunk positions. A boundary splitting an index pool also restores
+its pooled tail. CPU/CXL storage uses canonical cache/state layouts and exports
+only completed snapshots. Source-derived PP handoff and MTP sizing do not
+certify execution; MTP trace emission requires an acquired drafter catalog.
+
 **One layer-order form: `blocks:` + `shared:`.** `blocks:` is keyed by **axis**
 (`blocks.attn.<layer_types value>`, `blocks.sparse_attn.<same>` as an overlay,
 `blocks.mlp.dense|moe`) rather than by block name, because a layer's identity
@@ -1634,6 +1652,14 @@ each iteration. Composable helpers:
   caches selected component sequences per TP, swaps in PIM attention before the
   NPU attention kernel when offloading is enabled, and one-shot-warns when a
   layer is missing from the profile CSVs.
+- `trace_execution.resolve_trace_execution()` resolves activation element width
+  and explicit unsupported-mode constraints before loading profiles. The context
+  builder validates the selected contract without model-specific mode branches;
+  a shared PIM object alone does not request attention offload.
+- `trace_sizes.build_trace_sizes()` selects `_emit_layer`'s sizing callable
+  once when building `TraceCtx`. It preserves GLM-5.3 logical boundaries,
+  contextual runtime contracts, exact MiniMax-M3 cache histories and V4.1 SP
+  geometry; each call receives the batch, source role and layer index.
 - `_emit_prologue()` / `_emit_pre_attn_layers()` / `_emit_post_attn_layers()` /
   `_emit_final_layers()` — thin wrappers over `_emit_sequence`.
 - `_block_copy_key()` — the reuse key for a built block: `None` when it must be

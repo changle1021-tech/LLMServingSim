@@ -678,7 +678,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_slice.add_argument(
         "--group",
-        choices=["dense", "per_sequence", "attention", "linear_attention",
+        choices=["dense", "per_sequence", "attention", "linear_attention", "linear_attention_spec",
                  "moe", "mtp"],
         required=True,
         help="Which profile category to refresh; mtp requires --profile-mtp.",

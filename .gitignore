@@ -39,3 +39,4 @@ astra-sim/inputs/runs/
 **/trace.txt
 **/qlen.txt
 
+.vscode

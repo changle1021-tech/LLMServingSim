@@ -292,14 +292,14 @@ def _build_instance_runtime_configs(instances, args, dtype_to_bits):
         dtype, kv_cache_dtype = _resolve_instance_dtypes(instance, dtype_to_bits)
         activation_bits = dtype_to_bits[dtype]
         model_config = get_config(instance['model_name'])
-        if model_config.get('model_type') in ('deepseek_v41', 'deepseek_v41_text'):
-            # The checkpoint variant selects weight measurements (FP8 dense,
-            # MXFP4 experts). Residuals and the MoE input retain the
-            # checkpoint activation dtype.
+        if model_config.get('model_type') in ('deepseek_v41', 'deepseek_v41_text',
+                                             'glm5_next', 'glm5_next_text'):
+            # The checkpoint variant selects quantized weight measurements.
+            # Residuals and the MoE input retain the checkpoint activation dtype.
             activation = model_config.get('torch_dtype') or model_config.get('dtype')
             activation_width = dtype_bytes(activation, None)
             if activation_width != 2:
-                raise NotImplementedError('V4.1 requires a declared 16-bit activation layout')
+                raise NotImplementedError('The native model requires a declared 16-bit activation layout')
             activation_bits = activation_width * 8
 
         enable_attn_offloading = instance.get("enable_attn_offloading", args.enable_attn_offloading)
@@ -783,8 +783,8 @@ def main():
         # make prefix pool objects based on num_prefix_pool
         prefix_pools = []
 
-        def _pool_kv_bytes_per_token(inst_ids):
-            """KV bytes per token for a shared pool."""
+        def _pool_model(inst_ids):
+            """Common model and precision for a canonical shared cache layout."""
             kv_shapes = {
                 (
                     instances[i]["model_name"],
@@ -800,7 +800,7 @@ def main():
                 )
             model = instances[inst_ids[0]]['model_name']
             cfg = instance_runtime_configs[inst_ids[0]]
-            return full_cluster_kv_bytes_per_token(model, cfg["fp"], cfg["kv_cache_dtype"])
+            return model, cfg["fp"], cfg["kv_cache_dtype"], cfg["num_speculative_tokens"]
 
         def _pool_block_size(inst_ids):
             sizes = {instance_runtime_configs[i]["block_size"] for i in inst_ids}
@@ -814,10 +814,11 @@ def main():
                 if cpu_mem_size[i] <= 0:
                     raise RuntimeError(f"Memory size for prefix storage type {prefix_storage} is invalid")
                 inst_ids = node2inst_mapping[i]
-                prefix_pools.append(build_prefix_pool(
-                    pool_device, cpu_mem_size[i] * GB_TO_BYTE,
-                    _pool_block_size(inst_ids), _pool_kv_bytes_per_token(inst_ids),
-                    node_id=i))
+                model, fp, kv_dtype, speculative = _pool_model(inst_ids)
+                prefix_pools.append(build_model_prefix_pool(
+                    pool_device, cpu_mem_size[i] * GB_TO_BYTE, model,
+                    _pool_block_size(inst_ids), fp, kv_dtype, node_id=i,
+                    num_speculative_tokens=speculative))
             # This means one node shares one prefix pool
             prefix_pool_inst_mapping = inst2node_mapping
 
@@ -825,9 +826,11 @@ def main():
             if cluster["cxl_mem_size"] <= 0:
                 raise RuntimeError(f"Memory size for prefix storage type {prefix_storage} is invalid")
             inst_ids = list(range(num_instances))
-            prefix_pools.append(build_prefix_pool(
-                pool_device, cluster["cxl_mem_size"] * GB_TO_BYTE,
-                _pool_block_size(inst_ids), _pool_kv_bytes_per_token(inst_ids)))
+            model, fp, kv_dtype, speculative = _pool_model(inst_ids)
+            prefix_pools.append(build_model_prefix_pool(
+                pool_device, cluster["cxl_mem_size"] * GB_TO_BYTE, model,
+                _pool_block_size(inst_ids), fp, kv_dtype,
+                num_speculative_tokens=speculative))
             # This means every instance shares the same universal prefix pool (maybe fixed later)
             prefix_pool_inst_mapping = [0 for _ in range(num_instances)]
         else:

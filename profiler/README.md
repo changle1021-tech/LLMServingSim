@@ -6,6 +6,13 @@ vLLM-based layerwise profiler for LLMServingSim. Drives a real vLLM
 engine with synthetic batches and records per-layer CUDA latency.
 Output CSVs and bundle metadata feed the simulator's trace generator.
 
+Profiler engines use `language_model_only=True` with
+`skip_tokenizer_init=True`: synthetic batches supply text token IDs, and vLLM
+disables all multimodal inputs before initializing the renderer's processors.
+This also applies to coverage checks and preserves config-only offline startup
+for native multimodal wrappers such as DeepSeek-V4.1. Vision and audio latency
+are outside this profiling scope.
+
 Start with [Quick start](#quick-start) to run a sweep, or use
 [Everything you can set](#everything-you-can-set) as the CLI index.
 [Measurement behavior](#measurement-behavior), [Execution scope](#execution-scope)
@@ -74,6 +81,7 @@ profiler/                          Python package: python -m profiler
 │   ├── qwen3.yaml                 Qwen3 dense and MoE
 │   ├── qwen3_5.yaml               Qwen3.5-family hybrid attention
 │   ├── deepseek_v32.yaml          DeepSeek-V3.2 and GLM-5
+│   ├── glm5_next.yaml             GLM-5.3-Flash text path
 │   ├── minimax_m3_vl.yaml         MiniMax-M3
 │   ├── mixtral.yaml
 │   └── phimoe.yaml
@@ -88,6 +96,21 @@ The simulator also imports the shared stack, catalog, attention, skew and MoE
 contracts; these paths must remain usable without vLLM or GPU dependencies.
 Changes to those helpers can affect simulator results. Environment launchers
 and build entry points live separately under [scripts/](../scripts/README.md).
+
+GLM-5.3-Flash is a separate `glm5_next` / `glm5_next_text` catalog path; it
+does not inherit GLM-5's `deepseek_v32.yaml` bindings. Its text stack and
+logical tensor/cache formulas are represented, but there is no acquired
+performance bundle or GPU coverage yet. Run live coverage and profiling on the
+target vLLM runtime before relying on latency data. Attention SP trace generation
+uses target-TP KDA/MLA timings, TP1 dense MLP timings and deployment-matched
+native MoE components. Non-divisible token counts also require measurements
+for both SP padding boundaries. See the
+[attention SP trace layout](../docs/docs/simulator/parallelism-mechanics.md#attention-wide-sequence-parallelism).
+
+Its source-derived initial mHC blocks are resolved in the shared stack without
+changing the KDA/MLA kernel type. Simulator-side local prefix reuse additionally
+tracks aligned KDA checkpoints; this cache support does not certify profiling
+coverage or checkpoint-copy latency.
 
 ## Everything you can set
 

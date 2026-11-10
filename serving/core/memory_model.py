@@ -2,7 +2,7 @@ import os
 import math
 from .utils import (
     get_architecture, get_config, get_layer_stack, is_moe as _is_moe,
-    num_experts as _num_experts, num_mtp_layers,
+    num_experts as _num_experts, num_mtp_layers, pipeline_layer_ranges,
 )
 from profiler.core.stack import LayerSpec
 from .block_pool import Device, BlockPool, PrefixCacheStats
@@ -10,6 +10,9 @@ from .kv_cache_manager import TieredKVCacheManager, request_block_hashes
 from .grouped_kv_cache import GroupedKVCacheManager
 from .communication import engram_tp_geometry, sequence_parallel_rows
 from .deepseek_v41_geometry import BOUNDARIES as V41_BOUNDARIES, logical_sizes as v41_logical_sizes
+from .glm5_next_geometry import (MODEL_TYPES as GLM5_NEXT_TYPES,
+    logical_sizes as glm5_next_sizes, cache_bytes as glm5_next_cache_bytes,
+    mtp_weight_bytes as glm5_next_mtp_weights)
 from .logger import get_logger
 
 GB_TO_BYTE = 1024 * 1024 * 1024
@@ -194,6 +197,7 @@ class MemoryModel():
         self.enable_prefix_caching = enable_prefix_caching
         self.enable_prefix_sharing = enable_prefix_sharing
         self.prefix_storage = prefix_storage
+        self.kv_cache_dtype = kv_cache_dtype
         self.npu_memory_utilization = npu_memory_utilization
         self.num_speculative_tokens = int(num_speculative_tokens or 0)
         self.native_page_pool = native_page_pool
@@ -243,6 +247,8 @@ class MemoryModel():
             bytes_per_token = self.get_kv(1)
             self._npu_bytes_per_block = bytes_per_token * block_size
             self._cluster_bytes_per_token = bytes_per_token * self.num_npus
+        if self.config.get('model_type') in GLM5_NEXT_TYPES:
+            self._npu_bytes_per_block = self.get_kv(block_size)
 
         # vLLM: requested = total_gpu_memory * gpu_memory_utilization, then
         # subtract the non-KV memory (weights, and the activation peak plus CUDA
@@ -308,7 +314,41 @@ class MemoryModel():
                 block_size, self.npu_pool, self.lower_pools,
                 enable_caching=enable_prefix_caching,
                 state_blocks_per_request=self._state_blocks_per_request(),
+                state_checkpoint_blocks=self._state_checkpoint_blocks(),
+                state_checkpoint_bytes=self._state_checkpoint_bytes(),
             )
+
+    def _state_checkpoint_bytes(self):
+        """Committed per-rank state, without speculative working buffers."""
+        if not self.enable_prefix_caching or self.config.get('model_type') not in GLM5_NEXT_TYPES:
+            return 0
+        tail = self.block_size % self.config['index_kpool']
+        fixed = [sum(glm5_next_cache_bytes(self.config, 0, self.tp_size,
+                       linear=spec.attn == 'linear_attention')[1]
+                       for spec in stack if spec.attn == 'linear_attention' or tail)
+                 for stack in self._glm_stage_stacks()]
+        if tail and self.num_speculative_tokens:
+            fixed[-1] += num_mtp_layers(self.config) * glm5_next_cache_bytes(
+                self.config, 0, self.tp_size)[1]
+        return max(fixed)
+
+    def _glm_stage_stacks(self):
+        stack = get_layer_stack(self.model)
+        return [stack[start:end] for start, end in
+                pipeline_layer_ranges(len(stack), self.pp_size)]
+
+    def _state_checkpoint_blocks(self):
+        """Immutable KDA boundary snapshot, separate from private working state.
+
+        GLM's pool-aligned hit has no incomplete index pool to restore. Its
+        tail ring stays private and is already in _state_blocks_per_request.
+        Round the aggregate per-rank KDA snapshot up to the pool's block unit,
+        just as for working state; this is logical capacity, not native padding.
+        """
+        if not self.enable_prefix_caching or self.config.get('model_type') not in GLM5_NEXT_TYPES:
+            return 0
+        fixed = self._state_checkpoint_bytes()
+        return (fixed + self._npu_bytes_per_block - 1) // self._npu_bytes_per_block
 
     def _state_blocks_per_request(self):
         """Pool blocks one request holds for its per-sequence layer state.
@@ -348,6 +388,17 @@ class MemoryModel():
         prefix-caching run by exactly 2x.
         """
         stack = get_layer_stack(self.model)
+        if self.config.get('model_type') in GLM5_NEXT_TYPES:
+            n = self.num_speculative_tokens
+            states = [sum(glm5_next_cache_bytes(self.config, 0, self.tp_size,
+                linear=spec.attn == 'linear_attention', num_spec_tokens=n)[1]
+                * (1 + n if spec.attn == 'linear_attention' else 1)
+                for spec in stage) for stage in self._glm_stage_stacks()]
+            if n:
+                states[-1] += num_mtp_layers(self.config) * glm5_next_cache_bytes(
+                    self.config, 0, self.tp_size, num_spec_tokens=n)[1]
+            fixed = max(states)
+            return (fixed + self._npu_bytes_per_block - 1) // self._npu_bytes_per_block
         if not stack:
             return 0
         mamba_layers = sum(
@@ -387,6 +438,22 @@ class MemoryModel():
         Its blocks hold ``LOWER_TIER_CHUNK_TOKENS`` tokens and are sized in
         full-cluster bytes, because a host copy holds every rank's shard.
         """
+        if self.config.get('model_type') in GLM5_NEXT_TYPES:
+            if self.enable_prefix_sharing and prefix_pool is not None:
+                chunk, size, checkpoint, layout = model_prefix_layout(
+                    self.model, self.block_size, self.fp * 8,
+                    self.kv_cache_dtype, prefix_pool.block_size,
+                    self.num_speculative_tokens)
+                if (prefix_pool.block_size != chunk or prefix_pool.bytes_per_block != size
+                        or prefix_pool.checkpoint_bytes != checkpoint
+                        or prefix_pool.cache_layout != layout):
+                    raise ValueError('Shared prefix pool has an incompatible cache/state layout')
+                return prefix_pool
+            capacity = self.cpu_mem if prefix_storage == Device.CPU else self.cxl_mem
+            return build_model_prefix_pool(prefix_storage, capacity, self.model,
+                self.block_size, self.fp * 8, self.kv_cache_dtype,
+                node_id=self.node_id, instance_id=self.instance_id,
+                num_speculative_tokens=self.num_speculative_tokens)
         if self.enable_prefix_sharing and prefix_pool is not None:
             if prefix_pool.block_size % self.block_size != 0:
                 raise RuntimeError(
@@ -469,6 +536,12 @@ class MemoryModel():
             sum(per_layer[i:i + per_stage])
             for i in range(0, max(1, len(per_layer) - per_stage + 1))
         )
+        if self.num_speculative_tokens and self.config.get('model_type') in GLM5_NEXT_TYPES:
+            weight += num_mtp_layers(self.config) * glm5_next_mtp_weights(
+                self.config, self.tp_size, self.ep_size)
+            if self.pp_size > 1:
+                # The proposer can share the target embedding only at PP1.
+                weight += glm5_next_sizes(self.config, 'embedding', 1, self.tp_size)[1]
 
         self.logger.info(
             "NPU: model weight %dMB loaded",
@@ -479,17 +552,16 @@ class MemoryModel():
     @staticmethod
     def _block_layer_names(arch, spec):
         """Every canonical layer one decoder layer of shape ``spec`` emits."""
+        from profiler.core.component_layouts import spec_block_site
         blocks = arch.get("blocks") or {}
-        group = None
-        if spec.sparse:
-            group = (blocks.get("sparse_attn") or {}).get(spec.attn)
-        if group is None:
-            group = (blocks.get("attn") or {}).get(spec.attn)
-        if group is None:
+        try:
+            path = spec_block_site(arch, spec, "pre_attn")
+        except ValueError as exc:
             raise KeyError(
                 f"Architecture for {arch.get('model_types') or 'this model'} "
-                f"declares no 'blocks.attn.{spec.attn}'."
-            )
+                f"declares no 'blocks.attn.{spec.attn_block or spec.attn}'."
+            ) from exc
+        group = blocks[path[1]][path[2]]
         return (list(group.get("pre_attn") or [])
                 + list(group.get("post_attn") or [])
                 + list((blocks.get("mlp") or {}).get(spec.mlp) or []))
@@ -501,6 +573,10 @@ class MemoryModel():
         ``calculate_sizes`` documents.
         """
         parallel = self.ep_size if name == "moe" else self.tp_size
+        if (self.config.get('model_type') in GLM5_NEXT_TYPES and self.pp_size == 1
+                and 1 < self.tp_size < self.ep_size):
+            return glm5_next_sizes(self.config, name, 1, self.tp_size, layer_index,
+                                   ep=self.ep_size, sequence_parallel=True)[1]
         kv_len = None if (name in V41_BOUNDARIES and
                           self.config.get('model_type') in ('deepseek_v41', 'deepseek_v41_text')) else 1
         _, weight, _ = calculate_sizes(
@@ -527,6 +603,14 @@ class MemoryModel():
         """
         if getattr(self, 'native_page_pool', None) is not None:
             return self.native_page_pool.kv_bytes(seq)
+        if self.config.get('model_type') in GLM5_NEXT_TYPES:
+            sizes = [sum(glm5_next_cache_bytes(self.config, seq, self.tp_size,
+                linear=spec.attn == 'linear_attention')[0]
+                for spec in stage) for stage in self._glm_stage_stacks()]
+            if self.num_speculative_tokens:
+                sizes[-1] += num_mtp_layers(self.config) * glm5_next_cache_bytes(
+                    self.config, seq, self.tp_size)[0]
+            return max(sizes)
         if self._kv_bytes_per_token_per_rank is None:
             config, kv_fp = self.config, self.kv_fp
             stack = get_layer_stack(self.model) or [None] * self.n_layer
@@ -745,7 +829,8 @@ class MemoryModel():
 
 
 def build_prefix_pool(tier, capacity_bytes, npu_block_size, cluster_bytes_per_token,
-                      node_id=None, instance_id=None):
+                      node_id=None, instance_id=None, *, block_bytes=None,
+                      checkpoint_bytes=0, cache_layout=None):
     """A victim-tier :class:`BlockPool` sized from a byte capacity.
 
     Also used by ``__main__`` to build pools shared across instances, before any
@@ -755,7 +840,8 @@ def build_prefix_pool(tier, capacity_bytes, npu_block_size, cluster_bytes_per_to
     """
     chunk = max(npu_block_size,
                 (LOWER_TIER_CHUNK_TOKENS // npu_block_size) * npu_block_size)
-    bytes_per_block = cluster_bytes_per_token * chunk
+    bytes_per_block = (cluster_bytes_per_token * chunk
+                       if block_bytes is None else block_bytes)
     num_blocks = int(capacity_bytes // bytes_per_block)
     if num_blocks < 1:
         raise RuntimeError(
@@ -764,7 +850,51 @@ def build_prefix_pool(tier, capacity_bytes, npu_block_size, cluster_bytes_per_to
             f"({bytes_per_block / MB_TO_BYTE:.2f}MB)"
         )
     return BlockPool(tier, num_blocks, chunk, bytes_per_block,
-                     enable_caching=True, node_id=node_id, instance_id=instance_id)
+                     enable_caching=True, node_id=node_id, instance_id=instance_id,
+                     checkpoint_bytes=checkpoint_bytes, cache_layout=cache_layout)
+
+
+def glm5_next_checkpoint_bytes(model, block_size, tp=1, num_speculative_tokens=0):
+    """KDA snapshot plus pooled tail when a logical boundary splits a pool."""
+    config = get_config(model)
+    size = sum(glm5_next_cache_bytes(config, 0, tp,
+               linear=spec.attn == 'linear_attention')[1]
+               for spec in get_layer_stack(model)
+               if spec.attn == 'linear_attention' or block_size % config['index_kpool'])
+    if num_speculative_tokens and block_size % config['index_kpool']:
+        size += num_mtp_layers(config) * glm5_next_cache_bytes(config, 0, tp)[1]
+    return size
+
+
+def model_prefix_layout(model, npu_block_size, fp, kv_cache_dtype, chunk=None,
+                         num_speculative_tokens=0):
+    """Canonical host layout; replicated MLA is stored once, KDA is unsharded."""
+    chunk = chunk or max(npu_block_size,
+                         (LOWER_TIER_CHUNK_TOKENS // npu_block_size) * npu_block_size)
+    config = get_config(model)
+    if config.get('model_type') in GLM5_NEXT_TYPES:
+        size = sum(glm5_next_cache_bytes(config, chunk,
+                   linear=spec.attn == 'linear_attention')[0]
+                   for spec in get_layer_stack(model))
+        if num_speculative_tokens:
+            size += num_mtp_layers(config) * glm5_next_cache_bytes(config, chunk)[0]
+        checkpoint = glm5_next_checkpoint_bytes(model, npu_block_size,
+            num_speculative_tokens=num_speculative_tokens)
+        layout = (model, 'glm5_next', npu_block_size, checkpoint, bool(num_speculative_tokens))
+        return chunk, size, checkpoint, layout
+    size = full_cluster_kv_bytes_per_token(model, fp, kv_cache_dtype) * chunk
+    return chunk, size, 0, None
+
+
+def build_model_prefix_pool(tier, capacity_bytes, model, npu_block_size, fp,
+                            kv_cache_dtype='auto', node_id=None, instance_id=None,
+                            num_speculative_tokens=0):
+    chunk, size, checkpoint, layout = model_prefix_layout(
+        model, npu_block_size, fp, kv_cache_dtype,
+        num_speculative_tokens=num_speculative_tokens)
+    return build_prefix_pool(tier, capacity_bytes, npu_block_size, 0,
+        node_id=node_id, instance_id=instance_id, block_bytes=size,
+        checkpoint_bytes=checkpoint, cache_layout=layout)
 
 
 def kv_bytes_per_token_per_layer(config, kv_fp, spec=None):
@@ -798,6 +928,13 @@ def kv_bytes_per_token_per_layer(config, kv_fp, spec=None):
     ``spec`` is the layer's :class:`LayerSpec`; ``None`` answers for a uniform
     stack.
     """
+    if config.get('model_type') in GLM5_NEXT_TYPES:
+        if spec is not None and spec.attn == 'linear_attention':
+            return 0, 0
+        # Average within a complete native pool; get_kv(seq) retains the
+        # exact per-request ceiling instead of multiplying a one-token tail.
+        pool = config['index_kpool']
+        return 0, glm5_next_cache_bytes(config, pool)[0] // pool
     n_embd = config['hidden_size']
     n_head = config['num_attention_heads']
     head_dim = config.get('head_dim', n_embd // n_head)
@@ -934,6 +1071,11 @@ def state_bytes_per_sequence(config, fp, spec=None, num_spec_tokens=0):
 
     Returns 0 for any layer that is not linear attention.
     """
+    if config.get('model_type') in GLM5_NEXT_TYPES:
+        if spec is None:
+            raise ValueError('GLM-5.3 state sizing requires the layer attention type')
+        return glm5_next_cache_bytes(config, 0,
+            linear=spec.attn == 'linear_attention', num_spec_tokens=num_spec_tokens)[1]
     if spec is not None and spec.attn != 'linear_attention':
         return 0
     k_heads = config.get('linear_num_key_heads') or 0
@@ -981,6 +1123,10 @@ def kv_element_bytes(config, fp, kv_cache_dtype='auto'):
     decide it. Unquantized checkpoints are unchanged either way, since their
     weight and activation dtypes agree.
     """
+    if config.get('model_type') in GLM5_NEXT_TYPES:
+        if kv_cache_dtype not in ('auto', 'bfloat16', 'bf16'):
+            raise NotImplementedError('GLM-5.3 cache geometry currently covers the BF16 MLA layout')
+        return 2
     if kv_cache_dtype == 'fp8':
         return 1
     quant = config.get('quantization_config')
@@ -1024,6 +1170,15 @@ def calculate_sizes(model, layer_name, length, kv_len=None, pim=False, parallel=
             raise ValueError("Logical component boundaries do not accept inferred cache traffic")
         return component_sizes.sizes(layer_name, length, parallel=parallel, pim=pim)
     config = get_config(model)
+    if config.get('model_type') in GLM5_NEXT_TYPES:
+        if pim or kv_lens is not None:
+            raise NotImplementedError('GLM-5.3 logical boundaries do not infer cache traffic')
+        # Accept kv_len from shared callers; these logical boundaries exclude
+        # cache traffic, so the history length does not affect their sizes.
+        return glm5_next_sizes(config, layer_name, length,
+            tp=1 if layer_name == 'moe' else parallel,
+            ep=parallel if layer_name == 'moe' else 1, layer_index=layer_index,
+            sequence_parallel=sequence_parallel)
     if (config.get('model_type') in ('deepseek_v41', 'deepseek_v41_text')
             and layer_name in V41_BOUNDARIES):
         if pim or kv_len is not None or kv_lens is not None:

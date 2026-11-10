@@ -106,16 +106,14 @@ def emit_native_components(ctx, bctx, lines, power_acc, layer_num, batch_id, bat
         raise ValueError('Unknown model-forward execution mode')
     local, gathered = domain['gate_rows'], domain['expert_rows']
     routing_rows = gathered
-    if attention_sp:
-        record = ctx.perf_db['meta']['engram_execution']['per_tp'][str(ctx.tp_size)]
-        if record.get('moe_skip_padding', False):
-            valid = ctx.dp_valid_token_counts
-            if len(valid) != dp or any(type(n) is not int or not 0 <= n <= total
-                                       for n, total in zip(valid, counts)):
-                raise ValueError('SP MoE requires the complete unpadded DP token vector')
-            routing_rows = sum(valid)
-            if routing_rows != gathered and any(not table.independent_assignments for table in tables):
-                raise MoeCoverageError('SP padding masks require independently measured expert assignment counts')
+    if attention_sp and ctx.sp_padding.get('moe_skip_padding', False):
+        valid = ctx.dp_valid_token_counts
+        if len(valid) != dp or any(type(n) is not int or not 0 <= n <= total
+                                   for n, total in zip(valid, counts)):
+            raise ValueError('SP MoE requires the complete unpadded DP token vector')
+        routing_rows = sum(valid)
+        if routing_rows != gathered and any(not table.independent_assignments for table in tables):
+            raise MoeCoverageError('SP padding masks require independently measured expert assignment counts')
     routing = ctx.gate.route_ep(layer_num, batch_id, routing_rows, ctx.ep_total, native=True)
     h, k = expected['hidden_dim'], expected['global_top_k']
     weight_loc = get_device(ctx.placement, layer_num, 'moe', 'weights')

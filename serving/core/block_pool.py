@@ -228,7 +228,7 @@ class BlockPool:
 
     def __init__(self, tier, num_blocks, block_size, bytes_per_block,
                  enable_caching=True, node_id=None, instance_id=None,
-                 cache_duplicate_blocks=False):
+                 checkpoint_bytes=0, cache_layout=None, cache_duplicate_blocks=False):
         if not isinstance(num_blocks, int) or num_blocks <= 0:
             raise ValueError(
                 f"[BlockPool] {tier}: num_blocks must be a positive int, got {num_blocks}"
@@ -238,6 +238,8 @@ class BlockPool:
         self.block_size = block_size
         self.bytes_per_block = bytes_per_block
         self.enable_caching = enable_caching
+        self.checkpoint_bytes = checkpoint_bytes
+        self.cache_layout = cache_layout
         self.cache_duplicate_blocks = cache_duplicate_blocks
 
         self.blocks = [KVCacheBlock(i) for i in range(num_blocks)]
@@ -305,6 +307,28 @@ class BlockPool:
         self.cached_block_hash_to_block[block_hash] = block
         self.free_blocks([block])
         return True
+
+    def cache_copies(self, block_hashes):
+        """Publish an entire immutable bundle, or leave the pool unchanged.
+
+        Existing members stay pinned while missing members are allocated, so
+        pressure cannot evict the beginning of the bundle during its insertion.
+        Return the number of new blocks, for write-through byte accounting.
+        """
+        if not self.enable_caching:
+            return 0
+        keys = list(dict.fromkeys(block_hashes))
+        existing = [self.get_cached_block(key) for key in keys]
+        present = [block for block in existing if block is not None]
+        missing = [key for key, block in zip(keys, existing) if block is None]
+        needed = len(missing) + sum(block.ref_cnt == 0 for block in present)
+        if needed > self.get_num_free_blocks():
+            return 0
+        self.touch(present)
+        blocks = self.get_new_blocks(len(missing))
+        self.cache_full_blocks(missing, blocks, 0, len(missing))
+        self.free_blocks([*blocks, *present])
+        return len(missing)
 
     # -------------------- allocation --------------------
 

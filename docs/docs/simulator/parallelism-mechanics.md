@@ -62,22 +62,24 @@ decoder block; GDN uses `gdn_out_proj` in place of `o_proj`.
 ### Attention-wide sequence parallelism
 
 A MoE catalog entry can declare `attention_sequence_parallel: true` alongside
-`sequence_parallel: true`. At TP>1, PP1 with EP spanning DP instances, this path
-keeps sequence shards through attention and MoE. It needs attention-side
-AllGather/ReduceScatter, local norm/MoE rows and a final AllGather, not the
-wrapper-only MoE restore implemented by the simulator. Such deployments are
-refused before trace emission. Use TP1 for DP+EP or DP1 for ordinary TP work;
-those alternatives still require matching profile coverage and validation.
+`sequence_parallel: true`. DeepSeek-V4.1 and GLM-5.3-Flash share the target
+trace path at PP1, TP > 1, DP > 1 and EP = TP × DP. For a DP member with
+`T` model-forward rows, each TP rank mixes the residual streams for
+`ceil(T / TP)` rows. The input AllGather carries this local row count ×
+hidden size × activation bytes. Attention processes the original `T` rows.
+Its output ReduceScatter takes the full padded tensor of `ceil(T / TP) × TP`
+rows. Both collectives use the TP dimension. FFN mHC and MoE gate/routing
+consume local rows, and the MoE combine leaves its output sharded.
 
-DeepSeek-V4.1's candidate catalog also declares these two existing SP fields.
-They describe a conditional source path and retain this refusal; they do not
-implement its missing network nodes. In upstream vLLM v0.31.0, the decoder
-gathers TP sequence shards before attention and reduce-scatters the attention
-output before FFN mHC. It keeps the MoE output sharded until the next layer's
-attention input gather. A TP restore gather immediately after each MoE would
-have the wrong dependency position. The no-MTP target gathers its final hidden
-states after HC collapse and final normalization. See the
-[upstream decoder and final-hidden boundaries](https://github.com/vllm-project/vllm/blob/db9527a46873454610df6dbedf79a36d6bf1a7f6/vllm/models/deepseek_v41/nvidia/model.py#L579).
+For GLM, the input gather precedes `kda_in_proj` or `mla_in_proj`. The scatter
+follows `kda_o_proj` or `mla_o_proj`, with an intervening padding kernel when
+needed. The three dense MLPs run with replicated weights on local rows and
+use the full-width TP1 timing table. GLM gathers the last `mhc_contract`
+output before final normalization. DeepSeek gathers after final normalization.
+Non-divisible batches require target-TP input/output padding profiles. MoE
+requires native component tables matching the TP, DP, EP, rank and SP layout.
+See the [GLM decoder](https://github.com/vllm-project/vllm/blob/v0.31.0/vllm/models/glm5next/common/model.py)
+and [DeepSeek decoder](https://github.com/vllm-project/vllm/blob/db9527a46873454610df6dbedf79a36d6bf1a7f6/vllm/models/deepseek_v41/nvidia/model.py#L579).
 
 The supported V4.1 target is the original `DeepSeek-V4.1-Flash-1017`
 checkpoint at TP4/DP2/EP8, one TP4 group per node. Its MXFP4 routed experts
@@ -256,8 +258,9 @@ For the modular path, dispatch carries three distinct tensors:
 | Top-k IDs | `global_top_k * topk_ids_dtype_bytes` |
 
 These are emitted as separate ordered AllGathers. Combine is a ReduceScatter
-of hidden-state output. Sequence-parallel wrappers dispatch over EP and restore
-TP output with an AllGather; non-SP wrappers dispatch within DP and restore
+of hidden-state output. Wrapper-only sequence parallelism dispatches over EP and
+restores TP output with an AllGather. Attention-wide SP retains local rows.
+Non-SP wrappers dispatch within DP and restore
 TP output with an AllReduce when TP is greater than one. The complete padded
 DP token vector determines local/gathered rows, including SP ceil division.
 New expert tables additionally use the routing policy's active local expert and

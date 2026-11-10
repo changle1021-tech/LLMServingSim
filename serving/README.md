@@ -280,6 +280,23 @@ rules and both the profiler and the simulator import it. A uniform stack is the
 degenerate case: one entry per axis, one block built and replayed for every
 layer.
 
+GLM-5.3-Flash uses the separate `glm5_next` text catalog and a source-derived
+45-layer KDA/MLA and dense/MoE schedule. Its trace represents the four-stream
+mHC path, including the model's first/last-layer handling, and dedicated
+geometry formulas describe logical tensors and cache state. At PP1 with TP
+and DP both greater than one and full TP × DP expert parallelism, KDA and MLA
+use the shared [attention SP collectives](../docs/docs/simulator/parallelism-mechanics.md#attention-wide-sequence-parallelism).
+The repository has no measured GLM-5.3-Flash performance bundle or GPU coverage.
+Source-derived PP handoff and MTP sizing are available;
+MTP trace emission requires an acquired drafter catalog. Prefix reuse on NPU
+or CPU/CXL uses completed KDA state checkpoints alongside token KV, including
+pooled-tail state when a boundary splits an index pool. Shared storage checks
+the canonical cache layout. P/D and attention offload remain unsupported. See the
+[prefix-cache mechanics](../docs/docs/simulator/scheduling/prefix-caching.md#glm-53-recurrent-state-checkpoints).
+Cache formulas describe logical payloads, including a replicated pooled indexer
+and fixed KDA/tail state; allocator padding, workspaces and quantization-scale
+residency still need native capacity observations.
+
 Latencies come from the profiler's per-category CSVs under
 `profiler/perf/<hardware>/<model>/<variant>/tp<N>/` — `dense.csv` (keyed on
 `tokens`), `per_sequence.csv` (`sequences`), `attention.csv` (a 5D grid on

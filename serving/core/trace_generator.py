@@ -11,6 +11,8 @@ from .utils import (
 import pandas as pd
 import yaml
 from .memory_model import calculate_sizes, kv_element_bytes
+from .trace_execution import ATTENTION_SP_LAYOUTS, resolve_trace_execution
+from .trace_sizes import build_trace_sizes
 from .communication import dtype_bytes, vocab_shard_size, engram_tp_geometry, sequence_parallel_rows
 from .gate_function import GateRouter
 from .config_builder import get_device
@@ -126,6 +128,13 @@ class TraceCtx:
     duration_replay_only: bool = False  # Explicitly bypasses any serving/capacity support claim.
     attention_sequence_parallel: bool = False
     native_operator_weights: object = None
+    layer_sizes: object = None  # Sizing callable selected once for this trace.
+    execution: object = None
+    sp_padding: dict = field(default_factory=dict)
+
+    @property
+    def attention_sp(self):
+        return ATTENTION_SP_LAYOUTS[self.config['model_type']] if self.attention_sequence_parallel else None
 
 
 @dataclass
@@ -715,6 +724,12 @@ def _build_tp_tables(tp_dir):
     if lin_df is not None:
         tables["linear_attention_by_layer"] = \
             _build_linear_attention_tables_by_layer(lin_df)
+    spec_df = _read_category_csv(os.path.join(tp_dir, 'linear_attention_spec.csv'), None)
+    if spec_df is not None:
+        tables['linear_attention_spec_by_q'] = {
+            int(q): _build_linear_attention_tables_by_layer(
+                spec_df[spec_df['decode_q_len'].astype(int) == q])
+            for q in spec_df['decode_q_len'].astype(int).unique()}
 
     moe_df = _read_category_csv(os.path.join(tp_dir, "moe.csv"), None)
     if moe_df is not None:
@@ -1153,14 +1168,21 @@ def _lookup_moe(perf_db, ep, tokens, activated_experts):
     return max(1, int(out))
 
 
-def _lookup_linear_attention(perf_db, tp, layer, prefill_tokens, n_decode):
+def _lookup_linear_attention(perf_db, tp, layer, prefill_tokens, n_decode, decode_q_len=1):
     """2-D lookup on ``(prefill_tokens, n_decode)``, or **None**.
 
     None means this kernel does not fire in this batch's regime -- the profile
     has no rows for it there -- and the caller must emit nothing rather than
     substitute a number.
     """
-    by_layer = _tp_tables(perf_db, tp).get("linear_attention_by_layer") or {}
+    tables = _tp_tables(perf_db, tp)
+    if n_decode and decode_q_len > 1:
+        by_layer = (tables.get('linear_attention_spec_by_q') or {}).get(decode_q_len)
+        if by_layer is None:
+            raise KeyError(f'Missing native linear-attention verification profile for q={decode_q_len}; '
+                           'acquire linear_attention_spec with --attention-decode-q-lens')
+    else:
+        by_layer = tables.get("linear_attention_by_layer") or {}
     by_regime = by_layer.get(layer)
     if by_regime is None:
         raise KeyError(
@@ -1193,20 +1215,19 @@ def _catalog_has(perf_db, category, name):
 # ======================================================================
 
 def _require_attention_parallelism(architecture, tp_size, pp_size, local_ep, ep_total, model_type=None):
-    """Select V4.1 attention SP; refuse other unimplemented layouts.
+    """Select the model's attention SP boundaries for a full TP*DP EP group.
 
     vLLM 0.28/0.31 Qwen TP+DP MoE at PP1 keeps sequence shards across
     blocks. A wrapper-only MoE AllGather cannot represent that execution.
-    V4.1's returned flag is validated with its row and timing layout later.
     The simulator's supported expert transport is allgather_reducescatter.
     """
     if tp_size <= 1 or pp_size != 1 or ep_total <= max(local_ep, 1):
         return
     if any(entry.get("attention_sequence_parallel", False)
            for entry in architecture["catalog"].get("moe", {}).values()):
-        if model_type in ('deepseek_v41', 'deepseek_v41_text'):
+        if model_type in ATTENTION_SP_LAYOUTS:
             if local_ep != tp_size or ep_total % tp_size:
-                raise ValueError('V4.1 attention SP requires full TP*DP expert parallelism')
+                raise ValueError('Attention SP requires full TP*DP expert parallelism')
             return True
         raise NotImplementedError(
             "This TP>1 + DP>1 + EP deployment uses attention-wide sequence "
@@ -1221,6 +1242,10 @@ def _build_trace_ctx(hardware, model, config, tp_size, pp_size, local_ep, ep_tot
                      runtime_max_num_batched_tokens=None, runtime_max_num_seqs=None,
                      tp_dim=None, ep_dim=None, dp_sum_total_len=0, dp_min_total_len=0, num_speculative_tokens=0,
                      dp_rank=0, dp_token_counts=(), dp_valid_token_counts=(), duration_replay_only=False):
+    execution = resolve_trace_execution(config, fp)
+    execution.validate(pp_size=pp_size, num_speculative_tokens=num_speculative_tokens,
+                       pd_type=pd_type, enable_attn_offloading=enable_attn_offloading)
+    fp = execution.activation_bytes
     if dp_rank < 0 or (gate is not None and (dp_rank + 1) * max(local_ep, 1) > ep_total):
         raise ValueError("DP member's local expert ranks exceed the EP group")
     model_type = config.get('model_type')
@@ -1280,12 +1305,14 @@ def _build_trace_ctx(hardware, model, config, tp_size, pp_size, local_ep, ep_tot
         component_sizes=_selected_component_sizes(perf_db, tp_size, config),
         duration_replay_only=duration_replay_only,
         attention_sequence_parallel=attention_sp,
+        execution=execution,
     )
     if ctx.component_sizes is not None:
         from .component_sizes import validate_local_trace
         validate_local_trace(ctx)
     if attention_sp:
-        _validate_attention_sp(ctx)
+        ctx.sp_padding = _validate_attention_sp(ctx)
+    ctx.layer_sizes = build_trace_sizes(ctx)
     return ctx
 
 
@@ -1363,7 +1390,8 @@ def _layer_category(perf_db, layer_name):
 
 
 def _emit_layer(ctx, bctx, layer_name, lines, power_acc, batch_tag='NONE', layer_num=None,
-                comm_type='NONE', comm_size=0, input_loc='LOCAL', output_loc='LOCAL', source_role=None):
+                comm_type='NONE', comm_size=0, input_loc='LOCAL', output_loc='LOCAL', source_role=None,
+                dense_tp=None):
     """Emit a single trace layer: lookup latency, compute sizes, format, track power."""
     category = _layer_category(ctx.perf_db, layer_name)
     if category is None:
@@ -1379,6 +1407,11 @@ def _emit_layer(ctx, bctx, layer_name, lines, power_acc, batch_tag='NONE', layer
     elif category == "per_sequence":
         latency_ns = _lookup_per_sequence(ctx.perf_db, layer_name, ctx.tp_size, bctx.lm_head_len)
     elif category == "attention":
+        if (ctx.execution.drafter is not None and ctx.num_speculative_tokens
+                and bctx.n_decode and bctx.decode_q_len > 1):
+            measured = (_tp_tables(ctx.perf_db, ctx.tp_size).get('attention_by_layer') or {}).get(layer_name, {})
+            if bctx.decode_q_len not in measured:
+                raise KeyError(f'Missing acquired {layer_name} verification profile for q={bctx.decode_q_len}')
         latency_ns = _lookup_attention_with_skew(
             ctx.perf_db, ctx.tp_size,
             bctx.prefill_chunk,
@@ -1400,43 +1433,29 @@ def _emit_layer(ctx, bctx, layer_name, lines, power_acc, batch_tag='NONE', layer
         latency_ns = _lookup_linear_attention(
             ctx.perf_db, ctx.tp_size, layer_name,
             bctx.prefill_chunk, bctx.n_decode,
+            bctx.decode_q_len if ctx.execution.drafter is not None else 1,
         )
         if latency_ns is None:
+            if ctx.attention_sequence_parallel and layer_name == 'kda_core' and (bctx.prefill_chunk or bctx.n_decode):
+                raise ValueError('Missing kda_core profile for this SP batch regime')
             # This kernel does not fire in this batch's regime, so the block
             # emits nothing for it -- a gated-DeltaNet block runs a different
             # set of kernels for a pure prefill, a pure decode and a mixed
             # batch, and the catalog names all three.
             return 0
     else:  # dense
-        latency_ns = _lookup_dense(ctx.perf_db, layer_name, ctx.tp_size, bctx.total_len)
+        latency_ns = _lookup_dense(ctx.perf_db, layer_name, dense_tp or ctx.tp_size, bctx.total_len)
 
-    # Size calculation uses the same canonical layer names.
-    if _is_contextual_profile(ctx):
-        inp, wt, out = ctx.component_sizes.sizes_for(bctx, layer_name, source_role, layer_num)
-    elif layer_name == 'attention':
-        kv_len_for_sizes = bctx.kv_prefill + bctx.n_decode * bctx.kv_decode_mean
-        inp, wt, out = calculate_sizes(ctx.model, layer_name, bctx.total_len,
-                                       kv_len=kv_len_for_sizes,
-                                       parallel=ctx.tp_size, fp=ctx.fp)
-    elif (layer_name in ("indexer", "sparse_attention")
-          and get_config(ctx.model).get("model_type") == "minimax_m3_vl"):
-        # Preserve individual histories: the indexer scans each whole cache,
-        # while sparse attention caps each request before summing its reads.
-        histories = [*bctx.batch.prefill_k_list, *bctx.batch.decode_k_list]
-        inp, wt, out = calculate_sizes(ctx.model, layer_name, bctx.total_len,
-                                       kv_lens=histories,
-                                       parallel=ctx.tp_size, fp=ctx.fp)
-    else:
-        length = bctx.lm_head_len if category == "per_sequence" else bctx.total_len
-        size_options = {}
-        if ctx.config.get('model_type') in ('deepseek_v41', 'deepseek_v41_text'):
-            size_options = dict(
-                sequence_parallel=bool(getattr(ctx, 'attention_sequence_parallel', False)),
-                model_rows=bctx.model_rows, layer_index=layer_num)
-        inp, wt, out = calculate_sizes(ctx.model, layer_name, length,
-                                       parallel=ctx.tp_size, fp=ctx.fp,
-                                       component_sizes=ctx.component_sizes, **size_options)
+    inp, wt, out = ctx.layer_sizes(
+        bctx, layer_name, category, source_role=source_role, layer_index=layer_num)
 
+    draft = ctx.execution.drafter if ctx.execution is not None else None
+    if draft is not None and layer_name == draft.head_layer and ctx.tp_size > 1 and comm_type == 'NONE':
+        comm_type = _with_dim('ALLGATHER', ctx.tp_dim)
+        comm_size = bctx.total_len * draft.head_pair_bytes
+    elif draft is not None and layer_name == draft.embedding_layer and ctx.tp_size > 1 and comm_type == 'NONE':
+        comm_type = _with_dim('ALLREDUCE', ctx.tp_dim)
+        comm_size = bctx.total_len * ctx.config['hidden_size'] * ctx.fp
     if layer_num is None and comm_type == 'NONE':
         comm_type, comm_size = _shared_tp_collective(ctx, bctx, layer_name)
 
@@ -1586,8 +1605,6 @@ def _emit_moe_block(ctx, bctx, lines, power_acc, layer_num, batch_id_str, batch_
     from .moe_execution import emit_native_components
     if emit_native_components(ctx, bctx, lines, power_acc, layer_num, batch_id_str, batch_tag):
         return
-    if getattr(ctx, 'attention_sequence_parallel', False):
-        raise ValueError('Attention-wide SP requires matching native MoE component profiles')
     ep_total = ctx.ep_total
 
     # AG/RS comm size and MoE compute are the **same** quantity: the gathered
@@ -2042,18 +2059,15 @@ def _is_contextual_profile(ctx):
 
 
 def _validate_attention_sp(ctx):
-    """Admit the V4.1 PP1, unfused, no-MTP attention-wide SP trace path.
+    """Validate the PP1 attention SP deployment and return its padding policy.
 
     Engram table sharing is deployment-specific, unlike the decoder schedule.
     A per-TP acquisition record must explicitly identify the timing layout;
     never reconstruct missing records or treat global DP as node-local EDP.
     """
-    if (ctx.config.get('model_type') not in ('deepseek_v41', 'deepseek_v41_text')
-            or ctx.pp_size != 1 or ctx.tp_size < 2
+    if (ctx.pp_size != 1 or ctx.tp_size < 2
             or ctx.local_ep != ctx.tp_size or ctx.ep_total % ctx.tp_size):
-        raise NotImplementedError('Attention-wide SP requires V4.1 PP1 and full TP*DP EP')
-    if ctx.config['num_attention_heads'] % ctx.tp_size or ctx.config['o_groups'] % ctx.tp_size:
-        raise ValueError('V4.1 attention heads and output groups must divide TP')
+        raise NotImplementedError('Attention-wide SP requires PP1 and full TP*DP EP')
     counts = ctx.dp_token_counts
     dp = ctx.ep_total // ctx.tp_size
     if (dp < 2 or len(counts) != dp or any(type(n) is not int or n < 1 for n in counts)
@@ -2075,6 +2089,10 @@ def _validate_attention_sp(ctx):
     if (ctx.tp_dim is None or ctx.ep_dim is None or len(ctx.tp_dim) != len(ctx.ep_dim)
             or not any(ctx.tp_dim) or not any(e and not t for e, t in zip(ctx.ep_dim, ctx.tp_dim))):
         raise ValueError('Attention-wide SP requires explicit TP and EP topology dimensions')
+    if ctx.config['model_type'] not in ('deepseek_v41', 'deepseek_v41_text'):
+        return {}
+    if ctx.config['num_attention_heads'] % ctx.tp_size or ctx.config['o_groups'] % ctx.tp_size:
+        raise ValueError('V4.1 attention heads and output groups must divide TP')
     record = ((ctx.perf_db.get('meta', {}).get('engram_execution') or {}).get('per_tp') or {}).get(str(ctx.tp_size))
     if (not isinstance(record, dict)
             or any(type(record.get(key)) is not int for key in ('tp', 'dp', 'wkv_tp_size', 'effective_edp_size'))
@@ -2098,6 +2116,7 @@ def _validate_attention_sp(ctx):
     if record.get('gemm_rs') or record.get('mtp') or record.get('aux_hidden_state_layers'):
         raise NotImplementedError('Fused GEMM-RS or MTP needs a separate measured SP execution layout')
     engram_tp_geometry(ctx.config, ctx.tp_size, sequence_parallel=True)
+    return record
 
 
 def _sp_local_batch(ctx, bctx):
@@ -2107,10 +2126,11 @@ def _sp_local_batch(ctx, bctx):
     return replace(bctx, total_len=local, model_rows=model_rows)
 
 
-def _require_dense_boundary(ctx, name):
-    if not _layer_available(ctx.perf_db, ctx.tp_size, name):
+def _require_dense_boundary(ctx, name, tp=None):
+    tp = tp or ctx.tp_size
+    if not _layer_available(ctx.perf_db, tp, name):
         raise ValueError(f'Missing {name} profile; refusing a partial parallel trace')
-    tp = _effective_tp(ctx.perf_db, 'dense', name, ctx.tp_size)
+    tp = _effective_tp(ctx.perf_db, 'dense', name, tp)
     values = _tp_tables(ctx.perf_db, tp)['dense'][name]['values']
     if not values or any(not math.isfinite(v) or v <= 0 for v in values):
         raise ValueError(f'Parallel boundary {name} requires positive measured CUDA time')
@@ -2156,10 +2176,8 @@ def _engram_collectives_after(ctx, bctx, layer_num, layers):
     if layer_num is None or layer_num not in (ctx.config.get('engram_layer_ids') or []):
         raise ValueError('Engram compute boundaries do not match the configured layer')
     sp = bool(getattr(ctx, 'attention_sequence_parallel', False))
-    if sp:
-        _validate_attention_sp(ctx)
-    elif (ctx.dp_sum_total_len > 0 or len(ctx.dp_token_counts) > 1
-            or ctx.ep_total > max(ctx.local_ep, 1)):
+    if not sp and (ctx.dp_sum_total_len > 0 or len(ctx.dp_token_counts) > 1
+                   or ctx.ep_total > max(ctx.local_ep, 1)):
         _validate_local_engram_dp(ctx)
     effective = ctx.perf_db.get('meta', {}).get('engine_effective') or {}
     kernel = effective.get('kernel_config') or {}
@@ -2196,14 +2214,21 @@ def _engram_collectives_after(ctx, bctx, layer_num, layers):
     return {'mhc_engram_post': (kind, heads_bytes), 'engram_wkv': (kind, output_bytes)}
 
 
+def _sp_projection_index(layers, projections):
+    sites = [i for i, name in enumerate(layers) if name in projections]
+    if len(sites) != 1:
+        raise ValueError(f'Attention SP requires exactly one of {projections} in {layers}')
+    return sites[0]
+
+
 def _emit_resolved_sequence(ctx, bctx, layer_num, layers, lines, power_acc, batch_tag, source_role=None):
     """Emit an already resolved sequence without applying substitutions twice."""
     engram_comms = _engram_collectives_after(ctx, bctx, layer_num, layers)
-    sp = bool(getattr(ctx, 'attention_sequence_parallel', False))
+    sp = ctx.attention_sp
     local_batch = _sp_local_batch(ctx, bctx) if sp else bctx
-    sp_comms = {}
+    gather_after = None
+    padded = bctx.total_len
     if sp:
-        _validate_attention_sp(ctx)
         if bctx.total_len != ctx.dp_token_counts[ctx.dp_rank]:
             raise ValueError('SP batch rows differ from the current DP wave')
         for name in layers:
@@ -2212,27 +2237,29 @@ def _emit_resolved_sequence(ctx, bctx, layer_num, layers, lines, power_acc, batc
             if _layer_category(ctx.perf_db, name) == 'dense':
                 _require_dense_boundary(ctx, name)
         if source_role == 'pre_attn':
-            index = layers.index('input_projections')
-            if index < 1 or layers[index - 1] not in ('mhc_pre', 'mhc_shifted_post_pre'):
+            gather_after = _sp_projection_index(layers, sp.input_projections) - 1
+            if gather_after < 0 or layers[gather_after] not in ('mhc_pre', sp.fused_mhc_pre):
                 raise ValueError('Attention SP input must follow its local mHC pre boundary')
-            boundary = layers[index - 1]
-            _require_dense_boundary(ctx, boundary)
-            sp_comms[boundary] = (_with_dim('ALLGATHER', ctx.tp_dim),
-                                  local_batch.total_len * ctx.config['hidden_size'] * ctx.fp)
-        if 'output_projections' in layers:
-            _require_dense_boundary(ctx, 'output_projections')
+        if source_role == 'post_attn':
+            next_layer = _sp_projection_index(layers, sp.output_projections) + 1
+            if next_layer == len(layers) or layers[next_layer] != sp.fused_mhc_pre:
+                raise ValueError('Attention SP output projection must precede FFN mHC')
             _, padded = sequence_parallel_rows(bctx.total_len, ctx.tp_size)
             if padded != bctx.total_len:
                 _require_dense_boundary(ctx, 'sp_output_padding')
-    local_names = {'mhc_pre', 'mhc_engram_post', 'mhc_shifted_post_pre',
-                   'engram_wkv', 'engram_gate', 'engram_select_rows'}
-    for layer_name in layers:
+    local_names = ('mhc_pre', sp.fused_mhc_pre, 'mhc_engram_post',
+                   'engram_wkv', 'engram_gate') if sp else ()
+    for index, layer_name in enumerate(layers):
         compute_batch = local_batch if sp and layer_name in local_names else bctx
+        if index == gather_after:
+            _emit_layer(ctx, local_batch, layer_name, lines, power_acc, batch_tag, layer_num,
+                        comm_type=_with_dim('ALLGATHER', ctx.tp_dim),
+                        comm_size=local_batch.total_len * ctx.config['hidden_size'] * ctx.fp)
+            continue
         if sp and layer_name == 'engram_wkv':
             _emit_layer(ctx, local_batch, 'engram_select_rows', lines, power_acc,
                         batch_tag, layer_num)
-        if sp and layer_name == 'output_projections':
-            _, padded = sequence_parallel_rows(bctx.total_len, ctx.tp_size)
+        if sp and layer_name in sp.output_projections:
             comm = _with_dim('REDUCESCATTER', ctx.tp_dim)
             size = padded * ctx.config['hidden_size'] * ctx.fp
             if padded != bctx.total_len:
@@ -2265,8 +2292,8 @@ def _emit_resolved_sequence(ctx, bctx, layer_num, layers, lines, power_acc, batc
                     ctx.perf_db["model"], ctx.perf_db["variant"],
                 )
             continue
-        if layer_name in engram_comms or layer_name in sp_comms:
-            comm_type, comm_size = (engram_comms if layer_name in engram_comms else sp_comms)[layer_name]
+        if layer_name in engram_comms:
+            comm_type, comm_size = engram_comms[layer_name]
             _emit_layer(ctx, compute_batch, layer_name, lines, power_acc, batch_tag, layer_num,
                         comm_type=comm_type, comm_size=comm_size)
             continue
@@ -2349,6 +2376,11 @@ def _emit_post_attn_layers(ctx, bctx, layer_num, lines, power_acc, batch_id_str,
         if layer_name == "moe":
             _emit_moe_block(ctx, bctx, lines, power_acc, layer_num,
                             batch_id_str, batch_tag)
+        elif ctx.attention_sequence_parallel:
+            # GLM's dense MLP disables weight sharding on token-sharded input.
+            _require_dense_boundary(ctx, layer_name, tp=1)
+            _emit_layer(ctx, _sp_local_batch(ctx, bctx), layer_name, lines, power_acc,
+                        batch_tag, layer_num, dense_tp=1)
         else:
             _emit_resolved_sequence(ctx, bctx, layer_num, [layer_name],
                                     lines, power_acc, batch_tag)
@@ -2386,6 +2418,7 @@ def _layer_latency_for_power(ctx, bctx, layer_name):
         return _lookup_linear_attention(
             ctx.perf_db, ctx.tp_size, layer_name,
             bctx.prefill_chunk, bctx.n_decode,
+            bctx.decode_q_len if ctx.execution.drafter is not None else 1,
         ) or 0
     return _lookup_dense(ctx.perf_db, layer_name, ctx.tp_size, bctx.total_len)
 
@@ -2488,6 +2521,17 @@ def _emit_drafter(ctx, bctx, rows, batch_id_str, batch_tag='NONE'):
     prologue = list(mtp.get("prologue") or [])
     head = list(mtp.get("head") or [])
     spec = _drafter_spec(ctx.perf_db)
+    draft = ctx.execution.drafter if ctx.execution is not None else None
+    if draft is not None:
+        if not prologue or not head or spec is None:
+            raise ValueError('MTP requires an acquired drafter prologue, decoder block and head')
+        required = set(prologue + head)
+        for part in ('pre_attn', 'post_attn', 'mlp'):
+            required.update(_spec_block_layers(ctx.perf_db, spec, part, "the drafter's block"))
+        missing = sorted(name for name in required if name != 'moe'
+                         and not _layer_available(ctx.perf_db, ctx.tp_size, name))
+        if missing:
+            raise KeyError(f'Missing acquired drafter components: {missing}')
     if not prologue and not head and spec is None:
         return
 
@@ -2500,9 +2544,17 @@ def _emit_drafter(ctx, bctx, rows, batch_id_str, batch_tag='NONE'):
         power_acc = PowerAccumulator([], [], 0, 0)
         _emit_sequence(ctx, pass_bctx, 0, prologue, rows, power_acc, batch_tag)
         if spec is not None:
+            skip = (draft.reuse_layers if draft is not None and pass_idx > 0
+                    and ctx.config.get(draft.reuse_flag, False) else ())
             _emit_drafter_block(ctx, pass_bctx, spec, rows, power_acc,
-                                batch_tag, f"{batch_id_str}.mtp{pass_idx}")
-        _emit_sequence(ctx, pass_bctx, 0, head, rows, power_acc, batch_tag)
+                                batch_tag, f"{batch_id_str}.mtp{pass_idx}", skip_layers=skip)
+        if draft is None:
+            _emit_sequence(ctx, pass_bctx, 0, head, rows, power_acc, batch_tag)
+        else:
+            for name in head:
+                head_batch = (replace(pass_bctx, total_len=pass_bctx.lm_head_len)
+                              if name == draft.head_layer else pass_bctx)
+                _emit_sequence(ctx, head_batch, 0, [name], rows, power_acc, batch_tag)
         power_acc.flush(ctx, ctx.enable_attn_offloading)
 
     # The drafter now holds the trace's last row, and the Chakra converter
@@ -2537,12 +2589,12 @@ def _emit_drafter(ctx, bctx, rows, batch_id_str, batch_tag='NONE'):
 
 
 def _emit_drafter_block(ctx, bctx, spec, rows, power_acc, batch_tag,
-                        batch_id_str):
+                        batch_id_str, skip_layers=()):
     """One drafter decoder block: the target's own block, at ``spec``."""
     for part in ("pre_attn", "post_attn"):
         _emit_sequence(ctx, bctx, 0,
-                       _spec_block_layers(ctx.perf_db, spec, part,
-                                          "the drafter's block"),
+                       [name for name in _spec_block_layers(ctx.perf_db, spec, part,
+                                          "the drafter's block") if name not in skip_layers],
                        rows, power_acc, batch_tag)
     for layer_name in _spec_block_layers(ctx.perf_db, spec, "mlp",
                                          "the drafter's block"):
@@ -2562,13 +2614,14 @@ def _emit_final_layers(ctx, bctx, rows, batch_tag='NONE'):
     """
     head_layers = _component_site_sequence(ctx.perf_db, ctx.tp_size,
                                            ("shared", "head"), role="shared")
-    sp = bool(getattr(ctx, 'attention_sequence_parallel', False))
+    sp = ctx.attention_sp
     local_batch = _sp_local_batch(ctx, bctx) if sp else bctx
     if sp:
-        _validate_attention_sp(ctx)
-        if list(head_layers[:3]) != ['stack_post', 'hc_collapse', 'final_layernorm']:
-            raise ValueError('V4.1 SP head must collapse and normalize before gathering')
-        for name in head_layers[:3]:
+        if tuple(head_layers[:len(sp.local_head)]) != sp.local_head:
+            raise ValueError('Attention SP head does not match its final gather boundary')
+        for name in head_layers:
+            if _layer_category(ctx.perf_db, name) != 'dense':
+                continue
             _require_dense_boundary(ctx, name)
     idle = bctx.lm_head_len == 0
     if idle:
@@ -2578,9 +2631,9 @@ def _emit_final_layers(ctx, bctx, rows, batch_tag='NONE'):
     head_events = []
     for i, layer_name in enumerate(head_layers):
         output_loc = f'REMOTE:{ctx.node_id}' if i == len(head_layers) - 1 else 'LOCAL'
-        compute_batch = local_batch if sp and layer_name in ('stack_post', 'hc_collapse', 'final_layernorm') else bctx
+        compute_batch = local_batch if sp and layer_name in sp.local_head else bctx
         comm, size = 'NONE', 0
-        if sp and layer_name == 'final_layernorm':
+        if sp and layer_name == sp.local_head[-1]:
             comm = _with_dim('ALLGATHER', ctx.tp_dim)
             size = local_batch.total_len * ctx.config['hidden_size'] * ctx.fp
         _emit_layer(ctx, compute_batch, layer_name, rows, None, batch_tag,
@@ -2613,6 +2666,8 @@ def _emit_pp_pd_power(ctx, bctx):
         return
     if ctx.pp_size > 1:
         pp_comm = bctx.total_len * ctx.config['hidden_size'] * (ctx.pp_size - 1)
+        if ctx.execution.pipeline_transfer_bytes is not None:
+            pp_comm = ctx.execution.pipeline_transfer_bytes(ctx.config, bctx.total_len) * (ctx.pp_size - 1)
         ctx.power_model.add_link_energy_consumption(ctx.node_id, pp_comm)
     if ctx.pd_type == 'prefill':
         kv_comm = bctx.total_len * ctx.config['hidden_size'] * ctx.fp
@@ -2631,33 +2686,37 @@ def _emit_prologue(ctx, bctx, rows, batch_tag='NONE'):
     """
     prologue_layers = _component_site_sequence(ctx.perf_db, ctx.tp_size,
                                                ("shared", "prologue"), role="shared")
-    if getattr(ctx, 'attention_sequence_parallel', False):
-        _validate_attention_sp(ctx)
+    sp = ctx.attention_sp
+    local_batch = _sp_local_batch(ctx, bctx) if sp else bctx
+    if sp:
         _, padded = sequence_parallel_rows(bctx.total_len, ctx.tp_size)
-        record = ctx.perf_db['meta']['engram_execution']['per_tp'][str(ctx.tp_size)]
+        shard_at = prologue_layers.index(sp.shard_after) + 1
+        padding = []
+        record = ctx.sp_padding
         if record.get('moe_skip_padding', False) and (padded != bctx.total_len or record['padding_mask_is_none']):
-            _require_dense_boundary(ctx, 'sp_padding_mask')
-            prologue_layers = [*prologue_layers, 'sp_padding_mask']
+            padding.append('sp_padding_mask')
         if padded != bctx.total_len:
-            _require_dense_boundary(ctx, 'sp_input_padding')
-            prologue_layers = [*prologue_layers, 'sp_input_padding']
+            padding.append('sp_input_padding')
+        for name in padding:
+            _require_dense_boundary(ctx, name)
+        prologue_layers = [*prologue_layers[:shard_at], *padding, *prologue_layers[shard_at:]]
+        shard_at += len(padding)
     if not prologue_layers:
         return 0
     before = len(rows)
     for i, layer_name in enumerate(prologue_layers):
+        compute_batch = local_batch if sp and i >= shard_at else bctx
         input_loc = f'REMOTE:{ctx.node_id}' if i == 0 else 'LOCAL'
-        _emit_layer(ctx, bctx, layer_name, rows, None, batch_tag, input_loc=input_loc)
-    if ctx.power_model:
-        for layer_name in prologue_layers:
-            lat = _layer_latency_for_power(ctx, bctx, layer_name)
+        lat = _emit_layer(ctx, compute_batch, layer_name, rows, None, batch_tag, input_loc=input_loc)
+        if ctx.power_model:
             ctx.power_model.add_npu_active_energy_consumption(
                 ctx.hardware, ctx.node_id, lat, num_npus=ctx.tp_size)
-            comm, size = _shared_tp_collective(ctx, bctx, layer_name)
+            comm, size = _shared_tp_collective(ctx, compute_batch, layer_name)
             if size:
                 ctx.power_model.add_link_energy_consumption(ctx.node_id, total_ring_data(
                     size, ctx.tp_size, collective=comm.split(':')[0].lower()))
             if get_device(ctx.placement, None, layer_name, "weights") != 'LOCAL':
-                _, wt, _ = calculate_sizes(ctx.model, layer_name, bctx.total_len,
+                _, wt, _ = calculate_sizes(ctx.model, layer_name, compute_batch.total_len,
                                            parallel=ctx.tp_size, fp=ctx.fp)
                 ctx.power_model.add_dram_energy_consumption(ctx.node_id, wt)
     return len(rows) - before
@@ -2902,16 +2961,7 @@ def _pp_stage_boundaries(block_starts, pp_size):
             f"pp_size ({pp_size}) exceeds the model's transformer block count "
             f"({n_blocks}); a pipeline stage cannot be empty"
         )
-    per_stage = n_blocks // pp_size
-    partitions = [per_stage] * pp_size
-    for i in range(2, n_blocks % pp_size + 2):
-        partitions[-i] += 1
-    boundaries = []
-    acc = 0
-    for count in partitions[:-1]:
-        acc += count
-        boundaries.append(block_starts[acc])
-    return boundaries
+    return [block_starts[start] for start, _ in pipeline_layer_ranges(n_blocks, pp_size)[1:]]
 
 
 # ======================================================================
@@ -3048,6 +3098,10 @@ def generate_trace(batch, hardware, tp_size, pp_size, local_ep, ep_total, pd_typ
     header_line = f"{instance_type}\t\tmodel_parallel_NPU_group: {pp_size}"
     if stage_boundaries:
         header_line += "\t\tpp_stage_boundaries: " + ",".join(str(b) for b in stage_boundaries)
+        execution = resolve_trace_execution(config, fp // 8)
+        if execution.pipeline_transfer_bytes is not None:
+            size = execution.pipeline_transfer_bytes(config, batch.total_len)
+            header_line += "\t\tpp_transfer_sizes: " + ",".join(str(size) for _ in stage_boundaries)
 
     # The rows go to generate_graph rather than to disk. It hashes them for
     # the converted-graph cache, and only a cache miss needs the text file at

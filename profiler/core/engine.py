@@ -301,9 +301,35 @@ def _materialize_config(
     # already validated prefix schedule, never the original full-depth list.
     native_text = written.get("text_config", written)
     overrides = copy.deepcopy(overrides)
-    for key in ("linear_attn_config", "layer_types"):
+    glm = written.get("model_type") in ("glm5_next", "glm5_next_text")
+    schedule_keys = ("linear_attn_config", "layer_types")
+    if glm:
+        schedule_keys += ("mlp_layer_types", "indexer_types")
+    for key in schedule_keys:
         if key in overrides and key in native_text:
             overrides[key] = copy.deepcopy(native_text[key])
+    if glm:
+        # vLLM's GLM config folds legacy nested KDA fields over canonical
+        # scalars during construction. Keep both spellings synchronized so
+        # TP sharding or a user override survives a fresh native reload.
+        linear = native_text.get("linear_attn_config")
+        if linear is not None and not isinstance(linear, dict):
+            raise ValueError("GLM5Next linear_attn_config must be a mapping")
+        linear = {} if linear is None else linear
+        aliases = (("linear_num_heads", "num_heads"),
+                   ("linear_head_dim", "head_dim"),
+                   ("linear_conv_kernel_dim", "short_conv_kernel_size"),
+                   ("linear_lower_bound", "gate_lower_bound"))
+        for canonical, legacy in aliases:
+            if canonical in overrides:
+                native_text[canonical] = copy.deepcopy(overrides[canonical])
+                linear[legacy] = copy.deepcopy(overrides[canonical])
+            elif legacy in linear:
+                native_text[canonical] = copy.deepcopy(linear[legacy])
+        if linear:
+            native_text["linear_attn_config"] = linear
+            if "linear_attn_config" in overrides:
+                overrides["linear_attn_config"] = copy.deepcopy(linear)
     kwargs["hf_overrides"] = overrides
     if isinstance(inner, dict):
         for key, value in overrides.items():
@@ -386,7 +412,9 @@ def spin_up(
     materialized = _materialize_config(args.model_config, kwargs)
     validate_execution_scope(materialized, tp=tp, moe_ep=1,
                              profile_mtp=args.profile_mtp, kwargs=kwargs)
-    if args.profile_mtp:
+    glm = args.model_config.get('model_type') in ('glm5_next', 'glm5_next_text')
+    verification_q = max(args.attention_decode_q_lens, default=1) if glm else 1
+    if args.profile_mtp or verification_q > 1:
         materialized = _cap_mtp_modules(materialized)
     tmpdir = Path(tempfile.mkdtemp(prefix="profiler_model_"))
     config_path = tmpdir / "config.json"
@@ -394,18 +422,22 @@ def spin_up(
     log.debug("model config written to %s", config_path)
 
     kwargs["model"] = str(tmpdir)
-    if args.profile_mtp:
+    if args.profile_mtp or verification_q > 1:
         # Same directory for both: MTP drafts with the target's own
         # checkpoint, and vLLM rewrites the config into the MTP one itself
         # (SpeculativeConfig.hf_config_override).
-        # Always 1, whatever N the user intends to simulate: the drafter runs
+        # MTP acquisition uses 1, whatever N the user intends to simulate: the drafter runs
         # once per speculative token, so booting at N records N passes in one
         # shot and the simulator -- which emits N passes of its own -- would
         # multiply again. One pass is the unit.
+        # A GLM verification sweep instead boots the requested target slots;
+        # its KDA verification recurrence is distinct from ordinary extension.
         kwargs["speculative_config"] = {
             "model": str(tmpdir),
-            "num_speculative_tokens": 1,
+            "num_speculative_tokens": 1 if args.profile_mtp else verification_q - 1,
         }
+        if glm:
+            kwargs['speculative_config']['use_local_argmax_reduction'] = True
 
     llm = None
     try:
