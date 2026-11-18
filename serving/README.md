@@ -13,6 +13,11 @@ its network counters with `--keep-inputs`. See the
 [ns-3 monitoring guide](../docs/docs/simulator/ns3-backend.md#network-monitoring)
 for port throughput, configured QP rates and offline interactive plots.
 
+To study link degradation, packet loss or link failure, add `ns3.faults` to the
+cluster config; see the
+[fault injection guide](../docs/docs/simulator/ns3-backend.md#link-fault-injection).
+Faults require `--network-backend ns3`.
+
 When comparing a new DP benchmark, match each instance's KV pool to the
 corresponding complete `kv_cache.capacity.per_engine` observation, not the
 frontend's aggregate block count. This does not change the simulator's memory

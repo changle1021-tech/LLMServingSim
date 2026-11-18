@@ -109,8 +109,8 @@ python -m serving --cluster-config 'configs/cluster/single_node_single_instance.
 
 # -----------------------------------------------------------------------------------------------
 
-# NS-3 network backend. Work in progress: needs the ns-3 submodule built, and
-# the placeholder below may not run until that integration lands.
+# ns-3 packet-level network backend. Build the executable first with
+# scripts/compile.sh --backend ns3; see docs/docs/simulator/ns3-backend.md.
 # python -m serving --cluster-config 'configs/cluster/single_node_single_instance.json' \
 #     --block-size 16 --network-backend 'ns3' \
 #     --dataset 'workloads/example_trace.jsonl' --output 'outputs/example_ns3_run.csv' \

@@ -711,6 +711,9 @@ def main():
         inputs_root=run_paths.inputs_root, network_backend=network_backend)
     if cluster.get("collective_links") and network_backend != 'analytical':
         raise ValueError("collective_links requires the congestion-unaware analytical backend")
+    # The analytical backend never reads the ns3 block; a fault would silently not happen.
+    if network_backend != 'ns3' and (raw_cluster_config.get("ns3") or {}).get("faults") is not None:
+        raise ValueError("ns3.faults requires --network-backend ns3")
     num_nodes = cluster["num_nodes"]
     num_instances = cluster["num_instances"]
     instances = cluster["instances"]

@@ -2262,6 +2262,41 @@ admission lag, so a nonzero delay with any async instance is refused rather
 than charged twice. The delay is implemented only in the ns-3 driver; keep it
 zero when comparing ns-3 against the analytical backend.
 
+### ns-3 link faults
+
+`ns3.faults` is expanded by `serving/core/ns3_config.py` into one absolute-valued,
+time-ordered event file (`rate`, `loss`, `down`, `up`) that `scratch/common.h`
+applies at simulation nanoseconds; the generator, not the backend, owns window
+semantics and restore values. Keep these contracts:
+
+- A fault is refused before the backend starts if it overlaps another of its
+  type on a link, names no configured link, or partitions any NPU pair. NPUs do
+  not forward traffic, so a direct mesh cannot tolerate `down`. The analytical
+  backend rejects `ns3.faults` rather than ignoring it.
+- Queue fault events only one window (1 ms) ahead through the rolling
+  `PumpFaults`. The serving loop pops the next event after the workload ends, so a
+  far-future event moves the final clock to its time; this also applies to the
+  QP timeout, which must be removed with `Simulator::Remove`, not `Cancel`, because
+  a cancelled event stays queued until its timestamp.
+- A rate change reconfigures the switch port's ECN thresholds, PFC headroom and
+  alpha shift and restarts the host QPs at the new line rate. The generated
+  `KMAX_MAP`/`KMIN_MAP`/`PMAX_MAP` must include every degraded rate. Flow
+  windows and base RTTs from the configured topology are not recomputed.
+- Each link owns its `RateErrorModel` and random stream, shared by its two
+  devices. Do not return to one shared stream: every link then drew the same
+  loss sequence.
+- The RDMA model had no sender timeout, and a lost final packet or ACK never
+  recovers by NACK. A faulted run enables the QP local ACK timeout
+  (`IB_TIMEOUT` exponent, `4.096 us * 2^value`) with NCCL's defaults,
+  `IB_TIMEOUT=20` and `IB_RETRY_CNT=7`, and re-ACKs duplicates. Exhausting the
+  retries is fatal, as it is for a QP. Without faults the timeout is off and
+  behavior is unchanged. The timeout dominates loss-window latency; never
+  replace it with a value fitted to a benchmark.
+- Loss applies to every packet a link receives, including ACKs, NACKs and PFC
+  frames. These faults are not calibrated against measured hardware failures.
+
+See the [fault injection guide](docs/docs/simulator/ns3-backend.md#link-fault-injection).
+
 ### Working directory
 Run `python -m serving` from the repository root. The entry point changes cwd
 to `astra-sim/` internally, but relative cluster, dataset, output and gate-stat
