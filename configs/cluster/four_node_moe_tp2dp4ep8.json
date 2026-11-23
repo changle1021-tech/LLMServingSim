@@ -1,0 +1,124 @@
+{
+    "num_nodes": 4,
+    "link_bw": [28.106743, 25.0],
+    "link_latency": [6600, 10000],
+    "ns3": {
+        "switches": [8, 9, 10, 11, 12],
+        "links": [
+            {"src": 0, "dst": 1, "bandwidth_gbps": 3600, "latency_ns": 250},
+            {"src": 2, "dst": 3, "bandwidth_gbps": 3600, "latency_ns": 250},
+            {"src": 4, "dst": 5, "bandwidth_gbps": 3600, "latency_ns": 250},
+            {"src": 6, "dst": 7, "bandwidth_gbps": 3600, "latency_ns": 250},
+            {"src": 0, "dst": 8, "bandwidth_gbps": 200, "latency_ns": 500},
+            {"src": 1, "dst": 8, "bandwidth_gbps": 200, "latency_ns": 500},
+            {"src": 2, "dst": 9, "bandwidth_gbps": 200, "latency_ns": 500},
+            {"src": 3, "dst": 9, "bandwidth_gbps": 200, "latency_ns": 500},
+            {"src": 4, "dst": 10, "bandwidth_gbps": 200, "latency_ns": 500},
+            {"src": 5, "dst": 10, "bandwidth_gbps": 200, "latency_ns": 500},
+            {"src": 6, "dst": 11, "bandwidth_gbps": 200, "latency_ns": 500},
+            {"src": 7, "dst": 11, "bandwidth_gbps": 200, "latency_ns": 500},
+            {"src": 8, "dst": 12, "bandwidth_gbps": 200, "latency_ns": 500},
+            {"src": 9, "dst": 12, "bandwidth_gbps": 200, "latency_ns": 500},
+            {"src": 10, "dst": 12, "bandwidth_gbps": 200, "latency_ns": 500},
+            {"src": 11, "dst": 12, "bandwidth_gbps": 200, "latency_ns": 500}
+        ]
+    },
+    "nodes": [
+        {
+            "num_instances": 1,
+            "cpu_mem": {
+                "mem_size": 512,
+                "mem_bw": 256,
+                "mem_latency": 0
+            },
+            "instances": [
+                {
+                    "model_name": "Qwen/Qwen3-30B-A3B-Instruct-2507",
+                    "hardware": "RTXPRO6000",
+                    "npu_mem": {
+                        "mem_size": 96,
+                        "mem_bw": 1597,
+                        "mem_latency": 0
+                    },
+                    "num_npus": 2,
+                    "tp_size": 2,
+                    "ep_size": 8,
+                    "dp_group": "A",
+                    "pd_type": null
+                }
+            ]
+        },
+        {
+            "num_instances": 1,
+            "cpu_mem": {
+                "mem_size": 512,
+                "mem_bw": 256,
+                "mem_latency": 0
+            },
+            "instances": [
+                {
+                    "model_name": "Qwen/Qwen3-30B-A3B-Instruct-2507",
+                    "hardware": "RTXPRO6000",
+                    "npu_mem": {
+                        "mem_size": 96,
+                        "mem_bw": 1597,
+                        "mem_latency": 0
+                    },
+                    "num_npus": 2,
+                    "tp_size": 2,
+                    "ep_size": 8,
+                    "dp_group": "A",
+                    "pd_type": null
+                }
+            ]
+        },
+        {
+            "num_instances": 1,
+            "cpu_mem": {
+                "mem_size": 512,
+                "mem_bw": 256,
+                "mem_latency": 0
+            },
+            "instances": [
+                {
+                    "model_name": "Qwen/Qwen3-30B-A3B-Instruct-2507",
+                    "hardware": "RTXPRO6000",
+                    "npu_mem": {
+                        "mem_size": 96,
+                        "mem_bw": 1597,
+                        "mem_latency": 0
+                    },
+                    "num_npus": 2,
+                    "tp_size": 2,
+                    "ep_size": 8,
+                    "dp_group": "A",
+                    "pd_type": null
+                }
+            ]
+        },
+        {
+            "num_instances": 1,
+            "cpu_mem": {
+                "mem_size": 512,
+                "mem_bw": 256,
+                "mem_latency": 0
+            },
+            "instances": [
+                {
+                    "model_name": "Qwen/Qwen3-30B-A3B-Instruct-2507",
+                    "hardware": "RTXPRO6000",
+                    "npu_mem": {
+                        "mem_size": 96,
+                        "mem_bw": 1597,
+                        "mem_latency": 0
+                    },
+                    "num_npus": 2,
+                    "tp_size": 2,
+                    "ep_size": 8,
+                    "dp_group": "A",
+                    "pd_type": null
+                }
+            ]
+        }
+    ]
+}
