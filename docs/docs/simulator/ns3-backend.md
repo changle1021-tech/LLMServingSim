@@ -150,6 +150,96 @@ The periodic byte-counter sampling design follows
 [SimAI/ns-3-alibabacloud](https://github.com/aliyun/ns-3-alibabacloud), with a
 frontend implementation that uses the current serving event loop.
 
+## Link fault injection
+
+`ns3.faults` changes the state of physical links while a run is in progress, so
+serving latency shows how the workload reacts to a degraded, lossy or failed
+link. It is available only with the ns-3 backend; `ns3.faults` with the
+analytical backend is an error rather than being ignored. Each fault is a window on one
+link, in simulation nanoseconds, the same clock as `Total clocks (ns)`:
+
+```json
+{
+  "ns3": {
+    "switches": [2, 3],
+    "links": [
+      {"src": 0, "dst": 2, "bandwidth_gbps": 200, "latency_ns": 1000},
+      {"src": 0, "dst": 3, "bandwidth_gbps": 200, "latency_ns": 1000},
+      {"src": 1, "dst": 2, "bandwidth_gbps": 200, "latency_ns": 1000},
+      {"src": 1, "dst": 3, "bandwidth_gbps": 200, "latency_ns": 1000}
+    ],
+    "faults": [
+      {"type": "degrade", "link": [0, 2], "t_start_ns": 500000000, "t_end_ns": 1500000000, "bw_scale": 0.1},
+      {"type": "loss",    "link": [1, 3], "t_start_ns": 2000000000, "error_rate": 0.001},
+      {"type": "down",    "link": [0, 3], "t_start_ns": 3000000000, "t_end_ns": 3500000000}
+    ]
+  }
+}
+```
+
+| `type` | Extra field | Effect during the window |
+| --- | --- | --- |
+| `degrade` | `bw_scale` in (0, 1) | Both directions of the link run at `bw_scale` times its configured rate |
+| `loss` | `error_rate` in (0, 1] | Each packet received on the link is dropped with this probability |
+| `down` | none | The link is taken down and routes are recomputed around it |
+
+`link` is a `[src, dst]` pair naming a link in the topology (the generated
+default mesh or `ns3.links`); order does not matter and both directions are
+affected. `t_start_ns` is required. `t_end_ns` is optional: omit it for a fault
+that lasts until the end of the run, otherwise the link returns to its
+configured rate, loss probability or up state at `t_end_ns`. Windows of the same
+type on one link must not overlap.
+
+The frontend expands the windows into one absolute-valued event list per run
+(`ns3/faults.txt`) and records the resolved faults in `network_manifest.json`.
+The backend appends every applied event to `ns3/output/faults.csv`
+(`time_ns,kind,node_a,node_b,value`), so the times can be overlaid on the
+[network monitor](#network-monitoring) output. A run without `ns3.faults`
+generates none of this and is unchanged.
+
+### Constraints
+
+- **`down` needs a redundant switched path.** NPU endpoints do not forward
+  traffic, so removing the only link between two NPUs, or an NPU's only link to
+  the switches, would partition the cluster and its collectives would never
+  complete. A schedule that leaves any NPU pair unreachable at any moment is
+  rejected before the backend starts. In the default direct mesh every `down` is
+  therefore rejected; use `ns3.switches` with at least two disjoint paths.
+  `down` acts on every parallel link between the pair.
+- **Loss and failures use the QP's local ACK timeout.** The RDMA model recovers
+  only from a receiver NACK, which a lost final packet never triggers. A run with
+  faults therefore also enables the timeout an InfiniBand/RoCE queue pair uses:
+  data without acknowledgement progress for `4.096 µs × 2^IB_TIMEOUT` is resent
+  from the last acknowledged byte, and the receiver acknowledges duplicate
+  packets again so a lost final ACK is recovered. The defaults are NCCL's,
+  `IB_TIMEOUT=20` (about 4.29 s) and `IB_RETRY_CNT=7`
+  ([`NCCL_IB_TIMEOUT` and `NCCL_IB_RETRY_CNT`](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/env.html),
+  NCCL 2.23 and later). Override them with `ns3.config.IB_TIMEOUT` (1 to 31)
+  and `ns3.config.IB_RETRY_CNT` (0 to 7); for example `IB_TIMEOUT` 14 is about
+  67 ms. The timeout length dominates loss-window latency: a single lost
+  final packet stalls its transfer for the whole timeout, so even a low loss
+  rate is severe at the NCCL default. After `IB_RETRY_CNT` retransmissions with
+  no progress, the next timeout fails the run with `RDMA retry count exceeded`,
+  as the QP would. Runs without faults keep NACK-only recovery.
+- **Total clocks are quantized to about 1 ms when faults are configured.** The
+  backend queues fault events a millisecond at a time so a later fault cannot
+  move the final clock; the result can differ from a fault-free run by up to
+  about a millisecond even when no fault takes effect.
+- **Loss applies to every packet received on the link**, including ACKs, NACKs
+  and PFC frames. Each link draws from its own random stream; a configured
+  static `error_rate` on a link draws a different sequence than releases
+  before this feature, where all links shared one stream.
+- **A rate change restarts the link's QPs at the new line rate.** Flow windows
+  and base RTTs derived from the configured topology are not recomputed, and
+  switch ECN thresholds and PFC headroom are reconfigured for the new rate. The
+  generated `KMAX_MAP`, `KMIN_MAP` and `PMAX_MAP` include every degraded rate;
+  if you override these maps through `ns3.config`, include the degraded rates
+  as well.
+
+These faults describe link behavior in the packet model. They are not
+calibrated against measured hardware failures, and the latency effect of a
+fault depends on the chosen topology, message sizes and `IB_TIMEOUT`.
+
 ## Collective probes
 
 Analytical `collective_links` timing overrides do not have a packet-level equivalent and are rejected for ns-3 runs. To sample primitive collective behavior independently, use the probe script:
