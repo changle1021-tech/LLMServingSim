@@ -11,6 +11,14 @@ import yaml
 SUPPORTED_CC_MODES = {1: 'DCQCN', 3: 'HPCC', 7: 'TIMELY', 8: 'DCTCP', 10: 'HPCC-PINT'}
 DEFAULT_CC_MODE = 1
 DEFAULT_PACKET_PAYLOAD_SIZE = 1000
+SUPPORTED_LINK_CLASSES = ('nvlink', 'supernode', 'rdma', 'interconnect')
+_LINK_CLASS_TIER = {'nvlink': 0, 'supernode': 1, 'rdma': 2, 'interconnect': 2}
+SUPPORTED_PXN_MODES = ('off', 'sender', 'receiver')
+DEFAULT_MAX_SUBFLOWS = 1
+DEFAULT_PXN_MODE = 'off'
+DEFAULT_PXN_CHUNK = 128 * 1024
+_UINT32_MAX = 2**32 - 1
+_UINT64_MAX = 2**64 - 1
 
 
 def _number(value, name, positive=False):
@@ -97,7 +105,7 @@ def _expand_faults(faults, edges, count, switches):
             raise ValueError(f'{name}.t_start_ns must be a nonnegative integer in ns')
         if end is not None and (type(end) is not int or not start < end <= _INT64_MAX):
             raise ValueError(f'{name}.t_end_ns must be an integer in ns greater than t_start_ns')
-        base_rate, _, base_error = edges[edge]
+        base_rate, _, base_error = edges[edge][:3]
         record = dict(type=kind, link=list(edge), t_start_ns=start, t_end_ns=end)
         if kind == 'degrade':
             scale = fault.get('bw_scale')
@@ -141,6 +149,71 @@ def _expand_faults(faults, edges, count, switches):
     return [(time, kind, edge[0], edge[1], value) for time, _, _, kind, edge, value in events], resolved
 
 
+def _resolve_dump_routes(value, output_dir):
+    if value is None or value is False:
+        return None
+    if value is True:
+        return str(output_dir / 'routes.txt')
+    if not isinstance(value, str) or not value.strip() or '\n' in value or '\r' in value:
+        raise ValueError('ns3.dump_routes must be a boolean or a non-empty file path')
+    path = Path(value)
+    return str(path if path.is_absolute() else output_dir / path)
+
+
+def _resolve_route_policy(value, directory, write_file=True):
+    if value is None:
+        return None
+    if isinstance(value, str):
+        if not value.strip() or '\n' in value or '\r' in value:
+            raise ValueError('ns3.route_policy path must be a non-empty string')
+        return str(Path(value).resolve())
+    if not isinstance(value, dict):
+        raise ValueError('ns3.route_policy must be a JSON file path or an object')
+    expected = {'p_npus', 'd_npus', 'cross_pool_tiers'}
+    unknown = set(value) - expected
+    missing = expected - set(value)
+    if unknown:
+        raise ValueError(f'Unknown ns3.route_policy keys: {sorted(unknown)}')
+    if missing:
+        raise ValueError(f'Missing ns3.route_policy keys: {sorted(missing)}')
+    for key in ('p_npus', 'd_npus'):
+        if not isinstance(value[key], str):
+            raise ValueError(f'ns3.route_policy.{key} must be a string')
+    tiers = value['cross_pool_tiers']
+    if not isinstance(tiers, list) or not tiers or any(
+            not isinstance(t, str) or t not in SUPPORTED_LINK_CLASSES for t in tiers):
+        raise ValueError(
+            f'ns3.route_policy.cross_pool_tiers must be a non-empty list of {list(SUPPORTED_LINK_CLASSES)}')
+    policy_path = directory / 'route_policy.json'
+    if write_file:
+        policy_path.write_text(json.dumps(value, indent=2) + '\n')
+    return str(policy_path)
+
+
+def ns3_backend_args(run_paths, options=None):
+    """Build AstraSimNetwork CLI arguments corresponding to ``ns3`` options."""
+    options = {} if options is None else options
+    if not isinstance(options, dict):
+        raise ValueError('ns3 must be an object')
+    directory = Path(run_paths.inputs_root) / 'ns3'
+    output = directory / 'output'
+    cli = ['--host-dispatch-latency-ns=' + str(options.get('host_dispatch_latency_ns', 0))]
+    max_subflows = options.get('max_subflows', DEFAULT_MAX_SUBFLOWS)
+    if max_subflows != DEFAULT_MAX_SUBFLOWS:
+        cli.append('--max-subflows=' + str(max_subflows))
+    pxn = options.get('pxn', DEFAULT_PXN_MODE)
+    if pxn != DEFAULT_PXN_MODE:
+        cli.append('--pxn=' + str(pxn))
+        cli.append('--pxn-chunk=' + str(options.get('pxn_chunk', DEFAULT_PXN_CHUNK)))
+    dump_routes = _resolve_dump_routes(options.get('dump_routes'), output)
+    if dump_routes is not None:
+        cli.append('--dump-routes=' + dump_routes)
+    route_policy = _resolve_route_policy(options.get('route_policy'), directory, write_file=False)
+    if route_policy is not None:
+        cli.append('--route-policy=' + route_policy)
+    return cli
+
+
 def prepare_ns3_inputs(astra_sim, run_paths, cluster, options=None):
     """Keep logical collectives separate from physical packet links.
 
@@ -151,16 +224,31 @@ def prepare_ns3_inputs(astra_sim, run_paths, cluster, options=None):
     options = {} if options is None else options
     if not isinstance(options, dict):
         raise ValueError('ns3 must be an object')
-    unknown = set(options) - {'links', 'switches', 'packet_payload_size', 'config', 'host_dispatch_latency_ns', 'faults'}
+    unknown = set(options) - {
+        'links', 'switches', 'packet_payload_size', 'config',
+        'host_dispatch_latency_ns', 'faults',
+        'max_subflows', 'pxn', 'pxn_chunk', 'dump_routes', 'route_policy',
+    }
     if unknown:
         raise ValueError(f'Unknown ns3 settings: {sorted(unknown)}')
     host_delay = options.get('host_dispatch_latency_ns', 0)
     if type(host_delay) is not int or not 0 <= host_delay <= 2**63-1:
         raise ValueError('ns3.host_dispatch_latency_ns must be a nonnegative int64')
+    max_subflows = options.get('max_subflows', DEFAULT_MAX_SUBFLOWS)
+    if type(max_subflows) is not int or not 0 <= max_subflows <= _UINT32_MAX:
+        raise ValueError('ns3.max_subflows must be a nonnegative uint32')
+    pxn = options.get('pxn', DEFAULT_PXN_MODE)
+    if not isinstance(pxn, str) or pxn not in SUPPORTED_PXN_MODES:
+        raise ValueError(f'ns3.pxn must be one of {list(SUPPORTED_PXN_MODES)}')
+    pxn_chunk = options.get('pxn_chunk', DEFAULT_PXN_CHUNK)
+    if type(pxn_chunk) is not int or not 1 <= pxn_chunk <= _UINT64_MAX:
+        raise ValueError('ns3.pxn_chunk must be a positive uint64')
     count = cluster['total_npu']
     directory = Path(run_paths.inputs_root) / 'ns3'
     output = directory / 'output'
     output.mkdir(parents=True, exist_ok=True)
+    dump_routes = _resolve_dump_routes(options.get('dump_routes'), output)
+    route_policy_path = _resolve_route_policy(options.get('route_policy'), directory, write_file=True)
     network = yaml.safe_load(Path(run_paths.network_config).read_text())
     dimensions = network['npus_count']
     if math.prod(dimensions) != count:
@@ -182,8 +270,10 @@ def prepare_ns3_inputs(astra_sim, run_paths, cluster, options=None):
     if not isinstance(supplied, list):
         raise ValueError('ns3.links must be a list')
     links, edges, neighbors = [], {}, {n:set() for n in range(node_count)}
+    switch_set = set(switches)
+    switch_tiers = {}
     for entry in supplied:
-        if not isinstance(entry, dict) or set(entry)-{'src','dst','bandwidth_gbps','latency_ns','error_rate'}:
+        if not isinstance(entry, dict) or set(entry)-{'src','dst','bandwidth_gbps','latency_ns','error_rate','link_class'}:
             raise ValueError('Invalid ns3 link fields')
         a,b = entry.get('src'),entry.get('dst')
         if type(a) is not int or type(b) is not int or not 0 <= a < node_count or not 0 <= b < node_count or a == b:
@@ -192,15 +282,26 @@ def prepare_ns3_inputs(astra_sim, run_paths, cluster, options=None):
         rate = int(round(_number(entry['bandwidth_gbps'],'bandwidth_gbps',True)*1e9))
         latency = _number(entry['latency_ns'],'latency_ns')
         error = _number(entry.get('error_rate',0),'error_rate')
+        link_class = entry.get('link_class')
+        if link_class is not None and (not isinstance(link_class, str) or link_class not in SUPPORTED_LINK_CLASSES):
+            raise ValueError(f'ns3 link_class must be one of {list(SUPPORTED_LINK_CLASSES)}')
         if rate < 1 or error > 1:
             raise ValueError('Invalid ns3 link rate or error probability')
-        properties = (rate, latency, error)
+        effective_class = link_class if link_class is not None else 'rdma'
+        tier = _LINK_CLASS_TIER[effective_class]
+        for node_id in (a, b):
+            if node_id in switch_set:
+                seen = switch_tiers.get(node_id)
+                if seen is not None and seen != tier:
+                    raise ValueError(f'Switch {node_id} mixes links from different routing tiers')
+                switch_tiers[node_id] = tier
+        properties = (rate, latency, error, effective_class)
         if edge in edges:
             if edges[edge] != properties:
-                raise ValueError('Parallel ns3 links must have identical rate, latency and error rate')
+                raise ValueError('Parallel ns3 links must have identical rate, latency, error rate and link_class')
         edges[edge] = properties
         neighbors[a].add(b);neighbors[b].add(a)
-        links.append((a,b,rate,latency,error))
+        links.append((a,b,rate,latency,error,link_class))
     # Servers are endpoints, not transit switches. Check every NPU pair using
     # only switches as intermediate vertices before the backend starts.
     if not _npus_connected(count, switches, edges):
@@ -210,7 +311,10 @@ def prepare_ns3_inputs(astra_sim, run_paths, cluster, options=None):
         fault_events, fault_record = _expand_faults(options['faults'], edges, count, switches)
     topology = directory / 'topology.txt'
     lines=[f'{node_count} {len(switches)} {len(links)}',' '.join(map(str,switches))]
-    lines += [f'{a} {b} {rate}bps {delay:.12g}ns {error:.12g}' for a,b,rate,delay,error in links]
+    lines += [
+        f'{a} {b} {rate}bps {delay:.12g}ns {error:.12g}' + (f' {link_class}' if link_class is not None else '')
+        for a,b,rate,delay,error,link_class in links
+    ]
     topology.write_text('\n'.join(lines)+'\n')
     payload=options.get('packet_payload_size',DEFAULT_PACKET_PAYLOAD_SIZE)
     if type(payload) is not int or not 64 <= payload <= 65500:
@@ -260,7 +364,8 @@ def prepare_ns3_inputs(astra_sim, run_paths, cluster, options=None):
         settings['IB_TIMEOUT'] = '20'
         settings['IB_RETRY_CNT'] = '7'
     overrides=options.get('config',{})
-    if not isinstance(overrides,dict) or set(overrides)-set(settings):
+    allowed_override_keys = set(settings) | {'HEADROOM_FACTOR'}
+    if not isinstance(overrides,dict) or set(overrides)-allowed_override_keys:
         raise ValueError('ns3.config must contain supported template keys')
     if set(overrides)&{'TOPOLOGY_FILE','FLOW_FILE','TRACE_FILE','TRACE_OUTPUT_FILE','FCT_OUTPUT_FILE','PFC_OUTPUT_FILE','QLEN_MON_FILE',
                        'BW_MON_FILE','RATE_MON_FILE','NETWORK_MONITOR_SUMMARY_FILE'}:
@@ -281,6 +386,8 @@ def prepare_ns3_inputs(astra_sim, run_paths, cluster, options=None):
                              '(local ACK timeout 4.096 us * 2^value)')
         if key == 'IB_RETRY_CNT' and (type(value) is not int or not 0 <= value <= 7):
             raise ValueError('ns3.config.IB_RETRY_CNT must be an integer from 0 to 7')
+        if key == 'HEADROOM_FACTOR' and (type(value) is not int or value < 1):
+            raise ValueError('ns3.config.HEADROOM_FACTOR must be a positive integer')
         if isinstance(value,(list,dict)) or '\n' in str(value) or '\r' in str(value):
             raise ValueError(f'Invalid ns3 config value for {key}')
         settings[key]=str(int(value) if isinstance(value, bool) else value)
@@ -291,12 +398,23 @@ def prepare_ns3_inputs(astra_sim, run_paths, cluster, options=None):
         Path(settings["TRACE_FILE"]).write_text(f"{node_count}\n{node_ids}\n")
     config=directory/'config.txt'
     config.write_text(''.join(f'{key} {value}\n' for key,value in settings.items()))
-    (directory/'network_manifest.json').write_text(json.dumps(dict(
+    manifest_links = [
+        {**dict(src=a,dst=b,bandwidth_bps=rate,latency_ns=delay,error_rate=error),
+         **({'link_class': link_class} if link_class is not None else {})}
+        for a,b,rate,delay,error,link_class in links
+    ]
+    manifest = dict(
         backend='ns3',logical_dims=dimensions,npu_endpoints=count,switches=switches,
-        links=[dict(src=a,dst=b,bandwidth_bps=rate,latency_ns=delay,error_rate=error)
-               for a,b,rate,delay,error in links],packet_payload_size=payload,
+        links=manifest_links,packet_payload_size=payload,
         l2_chunk_size=settings.get('L2_CHUNK_SIZE'),
         cc_mode=int(settings['CC_MODE']),cc_algorithm=SUPPORTED_CC_MODES[int(settings['CC_MODE'])],
         common_bandwidth_unit='GiB/s',explicit_bandwidth_unit='Gbit/s',latency_unit='ns',
-        host_dispatch_latency_ns=host_delay,faults=fault_record),indent=2)+'\n')
+        host_dispatch_latency_ns=host_delay,faults=fault_record,
+        max_subflows=max_subflows,pxn=pxn,pxn_chunk=pxn_chunk,
+    )
+    if dump_routes is not None:
+        manifest['dump_routes'] = dump_routes
+    if route_policy_path is not None:
+        manifest['route_policy'] = route_policy_path
+    (directory/'network_manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
     return str(config),str(logical)

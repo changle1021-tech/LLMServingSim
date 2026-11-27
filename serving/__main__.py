@@ -37,7 +37,7 @@ from serving.core.router import *
 from serving.core.power_model import *
 from serving.core.logger import *
 from serving.core.run_paths import build_run_paths, resolve_run_id
-from serving.core.ns3_config import prepare_ns3_inputs
+from serving.core.ns3_config import ns3_backend_args, prepare_ns3_inputs
 import sys as flush
 
 from pyinstrument import Profiler
@@ -968,7 +968,7 @@ def main():
     if network_backend == 'ns3':
         astra_args.append("--logical-topology-configuration="+logical_topology)
         ns3_options = raw_cluster_config.get('ns3') or {}
-        astra_args.append('--host-dispatch-latency-ns='+str(ns3_options.get('host_dispatch_latency_ns', 0)))
+        astra_args.extend(ns3_backend_args(run_paths, ns3_options))
     if not os.path.isfile(binary) or not os.access(binary, os.X_OK):
         raise FileNotFoundError(f'Backend executable is missing: {binary}; run scripts/compile.sh --backend {network_backend}')
     p = subprocess.Popen(astra_args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
