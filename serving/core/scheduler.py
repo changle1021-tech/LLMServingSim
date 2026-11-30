@@ -780,6 +780,21 @@ class Scheduler:
     def is_request_empty(self):
         return not self.waiting and not self.running and not self.inflight
 
+    def has_schedulable_work(self, current):
+        """Return True if ``start_npu`` may have real work to schedule at ``current``.
+
+        Used by DP dummy-batch coordination so a non-start NPU (for which
+        ``schedule()`` only checks ``_schedule_existing`` and returns ``None``)
+        never hijacks an instance with active or arrived requests into a dummy
+        batch before ``start_npu`` gets to schedule them.
+        """
+        if any(req.num_tokens_reached > req.num_computed_tokens for req in self.running):
+            return True
+        if len(self.running) < self.max_num_seqs and self.waiting:
+            if self.waiting[0].arrival <= current:
+                return True
+        return False
+
     def print_result(self):
         # Extract ttft, tpot, and itl values from the completed requests
         ttft_values = [req.ttft for req in self.done]

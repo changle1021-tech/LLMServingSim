@@ -130,12 +130,12 @@ def _validate_ns3_run(cluster_config_path, ns3_options, runtime_configs):
     delay = options.get("host_dispatch_latency_ns", 0)
     if delay and any(cfg["async_scheduling"] for cfg in runtime_configs):
         # Async scheduling already lags admission by one completed batch to
-        # model host work overlapping the GPU. Serializing a measured host
-        # handoff before every forward on top of that charges it twice.
-        raise ValueError(
-            "ns3.host_dispatch_latency_ns is a synchronous-scheduling host delay; "
-            "run with --no-async-scheduling (or async_scheduling: false on every "
-            "instance), or set it to 0")
+        # model host work overlapping the GPU; warn instead of blocking ablations.
+        get_logger("main").warning(
+            "ns3.host_dispatch_latency_ns (%d ns) is set while async_scheduling is enabled; "
+            "pass --no-async-scheduling if you do not want both effects active",
+            delay,
+        )
     with open(_cluster_config_path(cluster_config_path), "r") as f:
         explicit = json.load(f)
     if options.get("links") is None and explicit.get("link_bw") is None:
@@ -712,9 +712,10 @@ def main():
         inputs_root=run_paths.inputs_root, network_backend=network_backend)
     if cluster.get("collective_links") and network_backend != 'analytical':
         raise ValueError("collective_links requires the congestion-unaware analytical backend")
-    # The analytical backend never reads the ns3 block; a fault would silently not happen.
+    # The analytical backend does not read the ns3 block; warn consistently instead of blocking A/B runs.
     if network_backend != 'ns3' and (raw_cluster_config.get("ns3") or {}).get("faults") is not None:
-        raise ValueError("ns3.faults requires --network-backend ns3")
+        get_logger("main").warning(
+            "ns3.faults is ignored under --network-backend %s", network_backend)
     num_nodes = cluster["num_nodes"]
     num_instances = cluster["num_instances"]
     instances = cluster["instances"]
@@ -1130,7 +1131,9 @@ def main():
         # standing in for.
         elif (new_req is None and instance_id in inst_dp_group
               and not dp_pending[inst_dp_group[instance_id]][instance_id]
-              and len(schedulers[instance_id].inflight) < schedulers[instance_id].pp_size):
+              and len(schedulers[instance_id].inflight) < schedulers[instance_id].pp_size
+              and (sys == schedulers[instance_id].start_npu
+                   or not schedulers[instance_id].has_schedulable_work(current))):
             dg = inst_dp_group[instance_id]
             if any(dp_pending[dg][i] for i in dp_groups[dg]):
                 # Emit a 1-token dummy; the uniform pad-to-max pass below
@@ -1372,7 +1375,10 @@ def main():
                     waiting_request[instance_id] = False
                 if instance_id in inst_dp_group and new_req.workload_name is None:
                     new_req.fired.remove(sys)
-                    controller.write_flush(p, _pass_response(router, current, state_changed=True))
+                    # Handing the claim back restores pre-call state; wait for
+                    # the barrier-closing poll (which bumps state_gen) instead
+                    # of emitting pass -1 on every event while peers finish.
+                    controller.write_flush(p, _pass_response(router, current))
                     responded = True
                 else:
                     workload = get_workload(new_req, instances[instance_id]["hardware"], instance_id,
