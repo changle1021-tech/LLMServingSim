@@ -6,6 +6,7 @@ from pathlib import Path
 import yaml
 
 from .logger import get_logger
+from .ns3_faults import check_legacy_faults, format_fault_events, prepare_fault_injection
 from .ns3_nccl import validate_nccl_config
 
 _logger = get_logger("ns3_config")
@@ -60,104 +61,6 @@ def _npus_connected(count, switches, edges):
     return True
 
 
-_FAULT_FIELDS = {'degrade': {'bw_scale'}, 'loss': {'error_rate'}, 'down': set()}
-_INT64_MAX = 2**63 - 1
-
-
-def _expand_faults(faults, edges, count, switches):
-    """Expand ``ns3.faults`` into time-ordered, absolute link events.
-
-    Each fault is a window ``[t_start_ns, t_end_ns)`` on one physical link, in
-    ASTRA-Sim/ns-3 simulation time. ``t_end_ns`` is optional: omitting it
-    makes the fault permanent. Every window becomes one start event and, when
-    it ends, one event restoring the link's configured value, so the backend
-    only ever applies absolute values:
-
-    ``rate``  set both directions of the link to ``value`` bit/s
-    ``loss``  set the per-packet receive error probability to ``value``
-    ``down``  take the link down (``value`` is 0)
-    ``up``    bring the link back up (``value`` is 0)
-
-    Windows of one fault type on one link must not overlap. A schedule that
-    leaves any NPU pair unreachable at some moment is refused: collectives
-    over a partition never complete and the run would hang silently.
-
-    Returns ``(events, resolved)``: ``events`` rows are
-    ``(time_ns, kind, a, b, value)`` and ``resolved`` is the manifest record.
-    """
-    if not isinstance(faults, list):
-        raise ValueError('ns3.faults must be a list')
-    events, resolved, windows = [], [], {}
-    for index, fault in enumerate(faults):
-        name = f'ns3.faults[{index}]'
-        if not isinstance(fault, dict):
-            raise ValueError(f'{name} must be an object')
-        kind = fault.get('type')
-        if kind not in _FAULT_FIELDS:
-            raise ValueError(f'{name}.type must be one of {sorted(_FAULT_FIELDS)}')
-        unknown = set(fault) - {'type', 'link', 't_start_ns', 't_end_ns'} - _FAULT_FIELDS[kind]
-        if unknown:
-            raise ValueError(f'{name} has fields not valid for {kind}: {sorted(unknown)}')
-        link = fault.get('link')
-        if not isinstance(link, list) or len(link) != 2 or any(type(v) is not int for v in link):
-            raise ValueError(f'{name}.link must be a [src, dst] pair of node IDs')
-        edge = tuple(sorted(link))
-        if edge not in edges:
-            raise ValueError(f'{name}.link {link} is not a configured ns3 link')
-        start, end = fault.get('t_start_ns'), fault.get('t_end_ns')
-        if type(start) is not int or not 0 <= start <= _INT64_MAX:
-            raise ValueError(f'{name}.t_start_ns must be a nonnegative integer in ns')
-        if end is not None and (type(end) is not int or not start < end <= _INT64_MAX):
-            raise ValueError(f'{name}.t_end_ns must be an integer in ns greater than t_start_ns')
-        base_rate, _, base_error = edges[edge][:3]
-        record = dict(type=kind, link=list(edge), t_start_ns=start, t_end_ns=end)
-        if kind == 'degrade':
-            scale = fault.get('bw_scale')
-            if isinstance(scale, bool) or not isinstance(scale, (int, float)) or not 0 < scale < 1:
-                raise ValueError(f'{name}.bw_scale must be a number between 0 and 1, exclusive')
-            value, restore = max(1, int(round(base_rate * scale))), base_rate
-            begin_kind = end_kind = 'rate'
-            record.update(bw_scale=scale, degraded_bps=value, restored_bps=restore)
-        elif kind == 'loss':
-            value = fault.get('error_rate')
-            if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value <= 1:
-                raise ValueError(f'{name}.error_rate must be a probability in (0, 1]')
-            restore = base_error
-            begin_kind = end_kind = 'loss'
-            record.update(error_rate=value, restored_error_rate=restore)
-        else:
-            value, restore, begin_kind, end_kind = 0, 0, 'down', 'up'
-        windows.setdefault((kind, edge), []).append((start, end if end is not None else float('inf'), name))
-        events.append((start, 1, index, begin_kind, edge, value))
-        if end is not None:
-            events.append((end, 0, index, end_kind, edge, restore))
-        resolved.append(record)
-    for (kind, edge), spans in windows.items():
-        spans.sort()
-        for (_, previous_end, previous), (next_start, _, current) in zip(spans, spans[1:]):
-            if next_start < previous_end:
-                raise ValueError(f'{previous} and {current} overlap on link {list(edge)}; '
-                                 f'{kind} windows on one link must be disjoint')
-    # Restores sort before starts at one instant so back-to-back windows hand over cleanly.
-    events.sort(key=lambda row: (row[0], row[1], row[2]))
-    # Warn instead of refusing transient or intentional partition faults;
-    # the RDMA backend supports recovery on BringUpLink and IB RTO exhaustion.
-    down = {}
-    for _, _, _, kind, edge, _ in events:
-        if kind not in ('down', 'up'):
-            continue
-        down[edge] = kind == 'down'
-        remaining = [e for e in edges if not down.get(e, False)]
-        if not _npus_connected(count, switches, remaining):
-            _logger.warning(
-                'ns3.faults partitions NPU endpoints when link %s goes down; '
-                'collectives spanning disconnected ranks will wait for link recovery or IB RTO',
-                list(edge),
-            )
-            break
-    return [(time, kind, edge[0], edge[1], value) for time, _, _, kind, edge, value in events], resolved
-
-
 def _resolve_dump_routes(value, output_dir):
     if value is None or value is False:
         return None
@@ -206,7 +109,7 @@ def ns3_backend_args(run_paths, options=None):
     return cli
 
 
-def prepare_ns3_inputs(astra_sim, run_paths, cluster, options=None):
+def prepare_ns3_inputs(astra_sim, run_paths, cluster, options=None, base_dirs=()):
     """Keep logical collectives separate from physical packet links.
 
     Common cluster bandwidth is GiB/s; explicit packet links use decimal Gbit/s.
@@ -216,9 +119,10 @@ def prepare_ns3_inputs(astra_sim, run_paths, cluster, options=None):
     options = {} if options is None else options
     if not isinstance(options, dict):
         raise ValueError('ns3 must be an object')
+    check_legacy_faults(options)
     unknown = set(options) - {
         'links', 'switches', 'packet_payload_size', 'config',
-        'host_dispatch_latency_ns', 'faults',
+        'host_dispatch_latency_ns', 'fault_injection',
         'max_subflows', 'pxn', 'pxn_chunk', 'dump_routes', 'route_policy',
         'nccl',
     }
@@ -292,9 +196,13 @@ def prepare_ns3_inputs(astra_sim, run_paths, cluster, options=None):
     # than blocking topologies where not every NPU pair needs a route.
     if not _npus_connected(count, switches, edges):
         _logger.warning('ns3 topology does not connect all NPU endpoints into one component')
-    fault_events, fault_record = [], []
-    if options.get('faults') is not None:
-        fault_events, fault_record = _expand_faults(options['faults'], edges, count, switches)
+    overrides = options.get('config', {})
+    if not isinstance(overrides, dict):
+        raise ValueError('ns3.config must contain supported template keys')
+    fault_plan = prepare_fault_injection(
+        options.get('fault_injection'), edges, count, switches,
+        config_overrides=overrides, base_dirs=base_dirs,
+    )
     topology = directory / 'topology.txt'
     lines=[f'{node_count} {len(switches)} {len(links)}',' '.join(map(str,switches))]
     lines += [
@@ -313,14 +221,11 @@ def prepare_ns3_inputs(astra_sim, run_paths, cluster, options=None):
         replacements[key]=str(output/name)
     for key in ('FLOW_FILE','TRACE_FILE'):
         Path(replacements[key]).write_text('0\n')
-    # A degraded link still needs ECN thresholds for its reduced speed.
-    rates=sorted({row[2] for row in links} | {row[4] for row in fault_events if row[1] == 'rate'})
-    if fault_events:
+    # A bandwidth fault still needs ECN thresholds for its target speed.
+    rates = sorted({row[2] for row in links} | set(fault_plan.extra_rates_bps))
+    if fault_plan.active:
         fault_file = directory / 'faults.txt'
-        # Bit rates stay integers; the probability keeps full float precision.
-        fault_file.write_text(''.join(
-            f'{t} {kind} {a} {b} {value if kind != "loss" else repr(float(value))}\n'
-            for t,kind,a,b,value in fault_events))
+        fault_file.write_text(format_fault_events(fault_plan.events))
         replacements['FAULT_FILE'] = str(fault_file)
         replacements['FAULT_LOG_FILE'] = str(output / 'faults.csv')
     if rates:
@@ -341,21 +246,16 @@ def prepare_ns3_inputs(astra_sim, run_paths, cluster, options=None):
     # Unlike packet tracing, periodic counter output is small enough for normal runs.
     settings.update(ENABLE_NETWORK_MONITOR='1', BW_MON_INTERVAL_NS='1000000',
                     QP_MON_INTERVAL_NS='10000')
-    # Lost packets and downed links drop in-flight data. The RDMA sender only
-    # recovers from a receiver NACK, which never comes for a lost last packet,
-    # so a faulted run also enables the QP's local ACK timeout. The defaults are
-    # NCCL's (NCCL_IB_TIMEOUT=20, NCCL_IB_RETRY_CNT=7 since NCCL 2.23): a timeout
-    # of 4.096 us * 2^20 = 4.29 s, and a failed run after 7 fruitless retries.
-    if fault_events:
-        settings['IB_TIMEOUT'] = '20'
-        settings['IB_RETRY_CNT'] = '7'
-    overrides=options.get('config',{})
+    if fault_plan.active:
+        settings.update(fault_plan.config_settings)
     allowed_override_keys = set(settings) | _EXTRA_CONFIG_KEYS
-    if not isinstance(overrides,dict) or set(overrides)-allowed_override_keys:
+    if set(overrides) - allowed_override_keys:
         raise ValueError('ns3.config must contain supported template keys')
     if set(overrides)&{'TOPOLOGY_FILE','FLOW_FILE','TRACE_FILE','TRACE_OUTPUT_FILE','FCT_OUTPUT_FILE','PFC_OUTPUT_FILE','QLEN_MON_FILE',
-                       'BW_MON_FILE','RATE_MON_FILE','NETWORK_MONITOR_SUMMARY_FILE'}:
-        raise ValueError('ns3 output and topology paths are generated per run')
+                       'BW_MON_FILE','RATE_MON_FILE','NETWORK_MONITOR_SUMMARY_FILE',
+                       'FAULT_FILE','FAULT_LOG_FILE','FAULT_SEED','FAULT_PUMP_WINDOW_NS',
+                       'FAULT_ALLOW_CROSS_TIER_FALLBACK'}:
+        raise ValueError('ns3 output, topology, and fault_injection keys are managed automatically')
     if 'PACKET_PAYLOAD_SIZE' in overrides:
         raise ValueError('Use ns3.packet_payload_size to set the packet payload')
     for key,value in overrides.items():
@@ -395,9 +295,11 @@ def prepare_ns3_inputs(astra_sim, run_paths, cluster, options=None):
         l2_chunk_size=settings.get('L2_CHUNK_SIZE'),
         cc_mode=int(settings['CC_MODE']),cc_algorithm=SUPPORTED_CC_MODES[int(settings['CC_MODE'])],
         common_bandwidth_unit='GiB/s',explicit_bandwidth_unit='Gbit/s',latency_unit='ns',
-        host_dispatch_latency_ns=host_delay,faults=fault_record,
+        host_dispatch_latency_ns=host_delay,
         max_subflows=max_subflows,pxn=pxn,pxn_chunk=pxn_chunk,
     )
+    if fault_plan.manifest is not None:
+        manifest['fault_injection'] = fault_plan.manifest
     if dump_routes is not None:
         manifest['dump_routes'] = dump_routes
     if route_policy_path is not None:

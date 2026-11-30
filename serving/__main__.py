@@ -38,6 +38,7 @@ from serving.core.power_model import *
 from serving.core.logger import *
 from serving.core.run_paths import build_run_paths, resolve_run_id
 from serving.core.ns3_config import ns3_backend_args, prepare_ns3_inputs
+from serving.core.ns3_faults import warn_if_ignored_on_backend
 from serving.core.ns3_nccl import Ns3NcclPlanner
 import sys as flush
 
@@ -668,6 +669,9 @@ def main():
                         help='logging verbosity: WARNING (minimal), INFO (per-iteration details), DEBUG (per-layer memory)')
     parser.add_argument('--network-backend', type=str, choices=['analytical', 'ns3'], default='analytical',
                         help='network simulation backend: analytical (fast, default) or ns3 (packet network)')
+    parser.add_argument('--ns3-fault-config', type=str, default=None,
+                        help='path to a standalone ns3.fault_injection JSON file; '
+                        'overrides ns3.fault_injection in the cluster config')
 
     args = parser.parse_args()
     
@@ -677,6 +681,8 @@ def main():
     # they are standing in -- which is ``cwd``, captured before the chdir above.
     if args.gate_stats and not os.path.isabs(args.gate_stats):
         args.gate_stats = os.path.join(cwd, args.gate_stats)
+    if args.ns3_fault_config and not os.path.isabs(args.ns3_fault_config):
+        args.ns3_fault_config = os.path.join(cwd, args.ns3_fault_config)
 
     args.run_id = resolve_run_id(args.run_id)
     run_paths = build_run_paths(astra_sim, args.run_id, args.inputs_root)
@@ -701,6 +707,18 @@ def main():
     log_interval=args.log_interval
     network_backend = args.network_backend
     raw_cluster_config = _load_cluster_config_for_overrides(args.cluster_config, network_backend)
+    fault_base_dirs = (
+        os.path.dirname(os.path.abspath(_cluster_config_path(args.cluster_config))),
+        cwd,
+    )
+    if args.ns3_fault_config is not None:
+        ns3_block = raw_cluster_config.get("ns3")
+        if ns3_block is None:
+            ns3_block = {}
+            raw_cluster_config["ns3"] = ns3_block
+        if not isinstance(ns3_block, dict):
+            raise ValueError("ns3 must be an object")
+        ns3_block["fault_injection"] = args.ns3_fault_config
     raw_instances = list(_iter_raw_instances(raw_cluster_config))
     build_enable_local_offloading = args.enable_local_offloading or any(
         inst.get("enable_local_offloading", False) for inst in raw_instances)
@@ -712,10 +730,12 @@ def main():
         inputs_root=run_paths.inputs_root, network_backend=network_backend)
     if cluster.get("collective_links") and network_backend != 'analytical':
         raise ValueError("collective_links requires the congestion-unaware analytical backend")
-    # The analytical backend does not read the ns3 block; warn consistently instead of blocking A/B runs.
-    if network_backend != 'ns3' and (raw_cluster_config.get("ns3") or {}).get("faults") is not None:
-        get_logger("main").warning(
-            "ns3.faults is ignored under --network-backend %s", network_backend)
+    # The analytical backend does not read the ns3 block; warn when active fault_injection
+    # is present instead of blocking A/B runs (silently skip when disabled).
+    warn_if_ignored_on_backend(
+        raw_cluster_config.get("ns3"), network_backend, logger=get_logger("main"),
+        base_dirs=fault_base_dirs,
+    )
     num_nodes = cluster["num_nodes"]
     num_instances = cluster["num_instances"]
     instances = cluster["instances"]
@@ -761,7 +781,7 @@ def main():
                           instance_runtime_configs)
         ns3_options = raw_cluster_config.get("ns3")
         network, logical_topology = prepare_ns3_inputs(
-            astra_sim, run_paths, cluster, ns3_options)
+            astra_sim, run_paths, cluster, ns3_options, base_dirs=fault_base_dirs)
         if isinstance(ns3_options, dict) and ns3_options.get("nccl"):
             manifest_path = os.path.join(run_paths.inputs_root, "ns3", "network_manifest.json")
             nccl_planner = Ns3NcclPlanner.from_manifest(manifest_path, ns3_options.get("nccl"))
