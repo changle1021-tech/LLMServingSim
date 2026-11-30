@@ -15,7 +15,7 @@ import time
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 from serving.core.config_builder import build_cluster_config
-from serving.core.ns3_config import DEFAULT_PACKET_PAYLOAD_SIZE, prepare_ns3_inputs
+from serving.core.ns3_config import DEFAULT_PACKET_PAYLOAD_SIZE, ns3_backend_args, prepare_ns3_inputs
 from serving.core.run_paths import build_run_paths
 from chakra.src.converter.llm_converter import LLMConverter
 
@@ -72,7 +72,7 @@ for operation in ['all_reduce','all_gather','reduce_scatter']:
         command=[str(binary),'--workload-configuration='+str(workload),
                  '--system-configuration='+paths.system_config,'--network-configuration='+network,
                  '--memory-configuration='+paths.memory_config,'--logical-topology-configuration='+logical,
-                 '--start-npu-ids='+','.join(map(str,range(count)))]
+                 '--start-npu-ids='+','.join(map(str,range(count)))] + ns3_backend_args(paths, config['ns3'])
         (folder/'command.json').write_text(json.dumps(command,indent=2)+'\n')
         p=subprocess.Popen(command,cwd=folder,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT,text=True)
