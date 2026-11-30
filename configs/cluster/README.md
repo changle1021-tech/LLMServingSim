@@ -329,6 +329,7 @@ TP because only `tp1` is profiled for those three — see
 | `dual_node_multi_instance.json` | Two nodes, two instances each |
 | `dual_node_moe_dp_ep_intra_inter_instance.json` | Two-node MoE DP+EP example with per-dimension intra/inter link settings |
 | `four_node_moe_tp2dp4ep8.json` | Four-node MoE TP=2 × DP=4 over EP=8 (8 GPUs). One 2-GPU TP instance per node. Analytical intra/inter links are 28.1/25 GiB/s with 6.6/10 µs latency. The ns-3 topology uses 3,600 Gbit/s GPU pairs and a 200 Gbit/s switch fabric. |
+| `four_node_moe_tp2dp4ep8_clos.json` | Four-node MoE TP=2 × DP=4 over EP=8 (8 GPUs) on an ns-3 4-Leaf × 2-Spine 200 Gbit/s RDMA Clos fabric with 3,600 Gbit/s intra-node NVLink and `max_subflows: 0` ECMP; pairs with standalone fault configs such as `configs/faults/clos_faults_example.json` via `--ns3-fault-config`. |
 | `single_node_hybrid_instance.json` | Qwen3.8-27B on one GPU — gated DeltaNet interleaved with full attention. The one modern family that fits a single 96 GB card (50 GiB in bf16) |
 | `single_node_hybrid_tp_instance.json` | Qwen3.8-27B at TP=2. The recurrent state is TP-sharded, so this is not just a narrower dense layer |
 | `single_node_hybrid_pp_instance.json` | Qwen3.8-27B at PP=2 |
