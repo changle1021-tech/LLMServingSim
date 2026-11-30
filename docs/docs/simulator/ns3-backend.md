@@ -150,6 +150,147 @@ The periodic byte-counter sampling design follows
 [SimAI/ns-3-alibabacloud](https://github.com/aliyun/ns-3-alibabacloud), with a
 frontend implementation that uses the current serving event loop.
 
+## Link fault injection
+
+`ns3.fault_injection` changes the state of physical links while a run is in
+progress, so serving latency shows how the workload reacts to bandwidth
+degradation, packet loss, propagation delay/jitter, hard link failure with
+rerouting, or silent link blackholes. It is effective only with the ns-3
+backend; when another backend is selected and `ns3.fault_injection` has active
+rules, a warning is logged and fault injection is skipped so A/B runs can reuse
+one cluster config (when `enabled: false`, it is skipped silently). Legacy v1
+`ns3.faults` is rejected with a migration error.
+
+```json
+{
+  "ns3": {
+    "switches": [2, 3],
+    "links": [
+      {"src": 0, "dst": 2, "bandwidth_gbps": 200, "latency_ns": 1000},
+      {"src": 0, "dst": 3, "bandwidth_gbps": 200, "latency_ns": 1000},
+      {"src": 1, "dst": 2, "bandwidth_gbps": 200, "latency_ns": 1000},
+      {"src": 1, "dst": 3, "bandwidth_gbps": 200, "latency_ns": 1000}
+    ],
+    "fault_injection": {
+      "enabled": true,
+      "seed": 42,
+      "on_partition": "warn",
+      "pump_window_ns": 1000000,
+      "rto": {
+        "enabled": true,
+        "ib_timeout": 14,
+        "ib_retry_cnt": 7
+      },
+      "faults": [
+        {
+          "id": "link02_bw_drop",
+          "target": {"link": [0, 2], "direction": "both"},
+          "effect": {"type": "bandwidth", "bandwidth_gbps": 20},
+          "schedule": {"mode": "window", "start_ns": 500000000, "duration_ns": 1000000000}
+        },
+        {
+          "id": "link13_fwd_loss",
+          "target": {"link": [1, 3], "direction": "forward"},
+          "effect": {"type": "loss", "error_rate": 0.001},
+          "schedule": {"mode": "window", "start_ns": 1000000000}
+        },
+        {
+          "id": "link03_delay_jitter",
+          "target": {"link": [0, 3], "direction": "forward"},
+          "effect": {"type": "delay", "delay_ns": 50000, "jitter_ns": 10000},
+          "schedule": {"mode": "window", "start_ns": 1200000000, "end_ns": 1800000000}
+        },
+        {
+          "id": "link02_flap",
+          "target": {"link": [0, 2], "direction": "both"},
+          "effect": {"type": "down", "mode": "hard"},
+          "schedule": {"mode": "periodic", "start_ns": 2500000000, "on_duration_ns": 50000000, "period_ns": 200000000, "count": 4}
+        },
+        {
+          "id": "link12_uni_blackhole",
+          "enabled": false,
+          "target": {"link": [1, 2], "direction": "forward"},
+          "effect": {"type": "down", "mode": "blackhole"},
+          "schedule": {"mode": "window", "start_ns": 3000000000, "duration_ns": 200000000}
+        }
+      ]
+    }
+  }
+}
+```
+
+### Top-level `ns3.fault_injection` fields
+
+`ns3.fault_injection` can be written inline as a JSON object inside the cluster config, referenced as an external JSON file path (`"fault_injection": "configs/faults/clos_faults_example.json"`, resolved relative to the cluster config directory or repository root), or supplied/overridden at launch via `--ns3-fault-config <path>` so one cluster topology file can be reused across clean baselines and multiple fault profiles. When loaded from an external file, `network_manifest.json` records `fault_injection.source_file`.
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `enabled` | `true` | Global switch; `false` produces zero fault files, zero RTO override, and bit-exact baseline behavior |
+| `seed` | `0` | Global deterministic RNG seed (`FAULT_SEED`) for per-direction loss and jitter streams |
+| `on_partition` | `"warn"` | `"warn"` logs a warning (with `link_class`) on NPU partition; `"error"` rejects partitioning schedules before launch |
+| `pump_window_ns` | `1000000` | Rolling event-pump lookahead (`1,000..100,000,000` ns, `FAULT_PUMP_WINDOW_NS`) |
+| `max_events` | `100000` | Upper bound on total expanded events across all rules (`1..10,000,000`) |
+| `allow_cross_tier_fallback` | `false` | When `false` (default), `down(mode="hard")` reroutes only within each host pair's initial tier (`nvlink`/`supernode`/`rdma`) and never silently falls back across protocol planes; set `true` to allow cross-tier fallback (`FAULT_ALLOW_CROSS_TIER_FALLBACK`) |
+| `rto` | `{enabled: true, ib_timeout: 20, ib_retry_cnt: 7}` | RDMA local ACK timeout (`4.096 µs × 2^ib_timeout`, `ib_timeout` in `1..31`, `ib_retry_cnt` in `0..7`). Mutually exclusive with `ns3.config.IB_TIMEOUT` / `IB_RETRY_CNT` |
+| `faults` | `[]` | List of orthogonal rule objects (`id`, `enabled`, `target`, `effect`, `schedule`) |
+
+### Orthogonal rule schema (`target` × `effect` × `schedule`)
+
+- **`id` / `enabled`**: Optional rule identifier (`^[A-Za-z0-9_.-]{1,64}$`, defaults to `fault_<index>`, unique) and per-rule boolean toggle (default `true`).
+- **`target`**: `link: [src, dst]` **or** `links: [[src, dst], ...]` (mutually exclusive), plus optional `direction`: `"both"` (default) or `"forward"` (`src -> dst` only).
+- **`effect`**:
+
+| `effect.type` | Parameters | Effect during window |
+| --- | --- | --- |
+| `bandwidth` | `bandwidth_gbps` (> 0) **or** `scale` (> 0) | Updates affected TX port rate (`QbbNetDevice`), switch ECN/PFC thresholds (using nominal topology delay), and host QP line rate |
+| `loss` | `error_rate` in (0, 1], optional `mode: "bernoulli"` | Updates affected direction's independent `RateErrorModel` for all received packets |
+| `delay` | `delay_ns` (int ≥ 0) **or** `scale` (> 0); optional `jitter_ns` (int ≥ 0, default `0`) | Updates affected wire's propagation delay + uniform jitter `[max(0, d - j), d + j]` with strict wire FIFO ordering |
+| `down` | `mode`: `"hard"` (default, `both` only) \| `"blackhole"` (`both` or `forward`) | `hard` takes down ports and recomputes routing (`TakeDownLink` / `BringUpLink`); `blackhole` toggles orthogonal 100% silent drop (`QbbNetDevice::SetBlackhole`) without touching routes or `loss` state |
+
+- **`schedule`**:
+  - `mode: "window"` (default): required `start_ns`; optional `end_ns` **or** `duration_ns` (mutually exclusive; omitting both makes the fault permanent until the end of the run).
+  - `mode: "periodic"`: required `start_ns`, `on_duration_ns` (> 0), `period_ns` (> `on_duration_ns`), plus `count` (≥ 1) **or** `until_ns` (> `start_ns`, truncates final window to `until_ns`).
+
+Conflict detection runs independently across 5 orthogonal axes (`bandwidth`,
+`loss`, `delay`, `down`, `blackhole`) × directed link `(src, dst)`. Same-axis,
+same-direction windows must be disjoint; back-to-back windows (`prev_end ==
+next_start`) sort `recover` strictly before `inject`.
+
+The frontend (`serving/core/ns3_faults.py`) compiles rules into a fixed 9-column
+event file (`ns3/faults.txt`: `time_ns fault_id action kind direction src dst
+param1 param2`) and records a `fault_injection` summary in
+`network_manifest.json`. The backend (`LinkFaultInjector` in
+`ns-3/scratch/fault_injector.h`) logs every executed event to 9-column
+`ns3/output/faults.csv`
+(`time_ns,fault_id,action,kind,direction,src,dst,param1,param2`).
+
+### Constraints
+
+- **`down(mode="hard")` and partitioning.** NPU endpoints do not forward traffic.
+  With `on_partition: "warn"` (default), partitioning logs a warning with the
+  affected `link_class` so transient partitions (self-healing on `recover`) and
+  permanent partitions (failing via `RDMA retry count exceeded`) can both be
+  simulated. Set `on_partition: "error"` to reject partitioning schedules
+  upfront.
+- **RDMA local ACK timeout (`rto`).** Lost tail packets, lost ACKs, blackholes,
+  and transient partitions rely on `IB_TIMEOUT` (`4.096 µs × 2^ib_timeout`) and
+  duplicate-packet re-ACKs. After `ib_retry_cnt` fruitless retransmissions, the
+  next timeout ends the run with `ERROR: RDMA retry count exceeded`. Runs
+  without active faults keep NACK-only recovery (`IB_TIMEOUT=0`).
+- **Clock quantization and shutdown cleanup.** `LinkFaultInjector::Pump()`
+  queues events only `pump_window_ns` ahead (default `1 ms`) and removes pending
+  pump timers on `Shutdown()`, bounding final-clock quantization to
+  `≤ pump_window_ns` even with far-future faults.
+- **Static topology invariants.** Runtime `bandwidth` and `delay` faults do not
+  recompute global flow windows or `maxRtt`. `ReconfigSwitchPort()` uses the
+  immutable nominal topology delay (`QbbChannel::GetDelay()`), and generated
+  `KMAX_MAP`/`KMIN_MAP`/`PMAX_MAP` automatically include all target bandwidth
+  rates.
+
+These faults describe link behavior in the packet model. They are not
+calibrated against measured hardware failures, and the latency effect of a
+fault depends on the chosen topology, message sizes and `IB_TIMEOUT`.
+
 ## Collective probes
 
 Analytical `collective_links` timing overrides do not have a packet-level equivalent and are rejected for ns-3 runs. To sample primitive collective behavior independently, use the probe script:

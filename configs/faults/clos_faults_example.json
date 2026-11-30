@@ -1,0 +1,32 @@
+{
+    "enabled": true,
+    "seed": 0,
+    "on_partition": "warn",
+    "allow_cross_tier_fallback": false,
+    "pump_window_ns": 1000000,
+    "max_events": 100000,
+    "rto": {
+        "enabled": true,
+        "ib_timeout": 20,
+        "ib_retry_cnt": 7
+    },
+    "faults": [
+        {
+            "id": "uplink_hard_down",
+            "enabled": true,
+            "target": {
+                "link": [8, 12],
+                "direction": "both"
+            },
+            "effect": {
+                "type": "down",
+                "mode": "hard"
+            },
+            "schedule": {
+                "mode": "window",
+                "start_ns": 500000000,
+                "end_ns": 1500000000
+            }
+        }
+    ]
+}
