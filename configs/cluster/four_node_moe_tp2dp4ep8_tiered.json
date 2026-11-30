@@ -1,0 +1,142 @@
+{
+    "num_nodes": 4,
+    "link_bw": [28.106743, 25.0],
+    "link_latency": [6600, 10000],
+    "ns3": {
+        "switches": [8, 9, 10, 11, 12, 13],
+        "links": [
+            {"src": 0, "dst": 1, "bandwidth_gbps": 3600, "latency_ns": 250, "link_class": "nvlink"},
+            {"src": 2, "dst": 3, "bandwidth_gbps": 3600, "latency_ns": 250, "link_class": "nvlink"},
+            {"src": 4, "dst": 5, "bandwidth_gbps": 3600, "latency_ns": 250, "link_class": "nvlink"},
+            {"src": 6, "dst": 7, "bandwidth_gbps": 3600, "latency_ns": 250, "link_class": "nvlink"},
+
+            {"src": 0, "dst": 8, "bandwidth_gbps": 900, "latency_ns": 400, "link_class": "supernode"},
+            {"src": 1, "dst": 8, "bandwidth_gbps": 900, "latency_ns": 400, "link_class": "supernode"},
+            {"src": 2, "dst": 8, "bandwidth_gbps": 900, "latency_ns": 400, "link_class": "supernode"},
+            {"src": 3, "dst": 8, "bandwidth_gbps": 900, "latency_ns": 400, "link_class": "supernode"},
+            {"src": 4, "dst": 9, "bandwidth_gbps": 900, "latency_ns": 400, "link_class": "supernode"},
+            {"src": 5, "dst": 9, "bandwidth_gbps": 900, "latency_ns": 400, "link_class": "supernode"},
+            {"src": 6, "dst": 9, "bandwidth_gbps": 900, "latency_ns": 400, "link_class": "supernode"},
+            {"src": 7, "dst": 9, "bandwidth_gbps": 900, "latency_ns": 400, "link_class": "supernode"},
+
+            {"src": 0, "dst": 10, "bandwidth_gbps": 200, "latency_ns": 500, "link_class": "rdma"},
+            {"src": 2, "dst": 10, "bandwidth_gbps": 200, "latency_ns": 500, "link_class": "rdma"},
+            {"src": 4, "dst": 10, "bandwidth_gbps": 200, "latency_ns": 500, "link_class": "rdma"},
+            {"src": 6, "dst": 10, "bandwidth_gbps": 200, "latency_ns": 500, "link_class": "rdma"},
+            {"src": 1, "dst": 11, "bandwidth_gbps": 200, "latency_ns": 500, "link_class": "rdma"},
+            {"src": 3, "dst": 11, "bandwidth_gbps": 200, "latency_ns": 500, "link_class": "rdma"},
+            {"src": 5, "dst": 11, "bandwidth_gbps": 200, "latency_ns": 500, "link_class": "rdma"},
+            {"src": 7, "dst": 11, "bandwidth_gbps": 200, "latency_ns": 500, "link_class": "rdma"},
+
+            {"src": 10, "dst": 12, "bandwidth_gbps": 200, "latency_ns": 500, "link_class": "rdma"},
+            {"src": 11, "dst": 12, "bandwidth_gbps": 200, "latency_ns": 500, "link_class": "rdma"},
+            {"src": 10, "dst": 13, "bandwidth_gbps": 200, "latency_ns": 500, "link_class": "rdma"},
+            {"src": 11, "dst": 13, "bandwidth_gbps": 200, "latency_ns": 500, "link_class": "rdma"}
+        ],
+        "max_subflows": 0,
+        "pxn": "sender",
+        "pxn_chunk": 131072,
+        "dump_routes": true,
+        "config": {
+            "HEADROOM_FACTOR": 3
+        }
+    },
+    "nodes": [
+        {
+            "num_instances": 1,
+            "cpu_mem": {
+                "mem_size": 512,
+                "mem_bw": 256,
+                "mem_latency": 0
+            },
+            "instances": [
+                {
+                    "model_name": "Qwen/Qwen3-30B-A3B-Instruct-2507",
+                    "hardware": "RTXPRO6000",
+                    "npu_mem": {
+                        "mem_size": 96,
+                        "mem_bw": 1597,
+                        "mem_latency": 0
+                    },
+                    "num_npus": 2,
+                    "tp_size": 2,
+                    "ep_size": 8,
+                    "dp_group": "A",
+                    "pd_type": null
+                }
+            ]
+        },
+        {
+            "num_instances": 1,
+            "cpu_mem": {
+                "mem_size": 512,
+                "mem_bw": 256,
+                "mem_latency": 0
+            },
+            "instances": [
+                {
+                    "model_name": "Qwen/Qwen3-30B-A3B-Instruct-2507",
+                    "hardware": "RTXPRO6000",
+                    "npu_mem": {
+                        "mem_size": 96,
+                        "mem_bw": 1597,
+                        "mem_latency": 0
+                    },
+                    "num_npus": 2,
+                    "tp_size": 2,
+                    "ep_size": 8,
+                    "dp_group": "A",
+                    "pd_type": null
+                }
+            ]
+        },
+        {
+            "num_instances": 1,
+            "cpu_mem": {
+                "mem_size": 512,
+                "mem_bw": 256,
+                "mem_latency": 0
+            },
+            "instances": [
+                {
+                    "model_name": "Qwen/Qwen3-30B-A3B-Instruct-2507",
+                    "hardware": "RTXPRO6000",
+                    "npu_mem": {
+                        "mem_size": 96,
+                        "mem_bw": 1597,
+                        "mem_latency": 0
+                    },
+                    "num_npus": 2,
+                    "tp_size": 2,
+                    "ep_size": 8,
+                    "dp_group": "A",
+                    "pd_type": null
+                }
+            ]
+        },
+        {
+            "num_instances": 1,
+            "cpu_mem": {
+                "mem_size": 512,
+                "mem_bw": 256,
+                "mem_latency": 0
+            },
+            "instances": [
+                {
+                    "model_name": "Qwen/Qwen3-30B-A3B-Instruct-2507",
+                    "hardware": "RTXPRO6000",
+                    "npu_mem": {
+                        "mem_size": 96,
+                        "mem_bw": 1597,
+                        "mem_latency": 0
+                    },
+                    "num_npus": 2,
+                    "tp_size": 2,
+                    "ep_size": 8,
+                    "dp_group": "A",
+                    "pd_type": null
+                }
+            ]
+        }
+    ]
+}

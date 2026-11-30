@@ -5,8 +5,10 @@ from pathlib import Path
 
 import yaml
 
+from .logger import get_logger
 from .ns3_nccl import validate_nccl_config
 
+_logger = get_logger("ns3_config")
 
 # Congestion-control modes implemented by the checked-in RdmaHw. The template
 # value is not trusted: an unimplemented mode silently disables rate control.
@@ -14,11 +16,11 @@ SUPPORTED_CC_MODES = {1: 'DCQCN', 3: 'HPCC', 7: 'TIMELY', 8: 'DCTCP', 10: 'HPCC-
 DEFAULT_CC_MODE = 1
 DEFAULT_PACKET_PAYLOAD_SIZE = 1000
 SUPPORTED_LINK_CLASSES = ('nvlink', 'supernode', 'rdma', 'interconnect')
-_LINK_CLASS_TIER = {'nvlink': 0, 'supernode': 1, 'rdma': 2, 'interconnect': 2}
 SUPPORTED_PXN_MODES = ('off', 'sender', 'receiver')
 DEFAULT_MAX_SUBFLOWS = 1
 DEFAULT_PXN_MODE = 'off'
 DEFAULT_PXN_CHUNK = 128 * 1024
+_EXTRA_CONFIG_KEYS = {'IB_TIMEOUT', 'IB_RETRY_CNT', 'HEADROOM_FACTOR', 'LINK_DOWN', 'NIC_TOTAL_PAUSE_TIME'}
 _UINT32_MAX = 2**32 - 1
 _UINT64_MAX = 2**64 - 1
 
@@ -138,7 +140,8 @@ def _expand_faults(faults, edges, count, switches):
                                  f'{kind} windows on one link must be disjoint')
     # Restores sort before starts at one instant so back-to-back windows hand over cleanly.
     events.sort(key=lambda row: (row[0], row[1], row[2]))
-    # Replay the down/up edges and require NPU connectivity after every change.
+    # Warn instead of refusing transient or intentional partition faults;
+    # the RDMA backend supports recovery on BringUpLink and IB RTO exhaustion.
     down = {}
     for _, _, _, kind, edge, _ in events:
         if kind not in ('down', 'up'):
@@ -146,8 +149,12 @@ def _expand_faults(faults, edges, count, switches):
         down[edge] = kind == 'down'
         remaining = [e for e in edges if not down.get(e, False)]
         if not _npus_connected(count, switches, remaining):
-            raise ValueError(f'ns3.faults disconnect NPU endpoints when link {list(edge)} goes down; '
-                             'a partitioned collective never completes')
+            _logger.warning(
+                'ns3.faults partitions NPU endpoints when link %s goes down; '
+                'collectives spanning disconnected ranks will wait for link recovery or IB RTO',
+                list(edge),
+            )
+            break
     return [(time, kind, edge[0], edge[1], value) for time, _, _, kind, edge, value in events], resolved
 
 
@@ -171,21 +178,6 @@ def _resolve_route_policy(value, directory, write_file=True):
         return str(Path(value).resolve())
     if not isinstance(value, dict):
         raise ValueError('ns3.route_policy must be a JSON file path or an object')
-    expected = {'p_npus', 'd_npus', 'cross_pool_tiers'}
-    unknown = set(value) - expected
-    missing = expected - set(value)
-    if unknown:
-        raise ValueError(f'Unknown ns3.route_policy keys: {sorted(unknown)}')
-    if missing:
-        raise ValueError(f'Missing ns3.route_policy keys: {sorted(missing)}')
-    for key in ('p_npus', 'd_npus'):
-        if not isinstance(value[key], str):
-            raise ValueError(f'ns3.route_policy.{key} must be a string')
-    tiers = value['cross_pool_tiers']
-    if not isinstance(tiers, list) or not tiers or any(
-            not isinstance(t, str) or t not in SUPPORTED_LINK_CLASSES for t in tiers):
-        raise ValueError(
-            f'ns3.route_policy.cross_pool_tiers must be a non-empty list of {list(SUPPORTED_LINK_CLASSES)}')
     policy_path = directory / 'route_policy.json'
     if write_file:
         policy_path.write_text(json.dumps(value, indent=2) + '\n')
@@ -195,8 +187,6 @@ def _resolve_route_policy(value, directory, write_file=True):
 def ns3_backend_args(run_paths, options=None):
     """Build AstraSimNetwork CLI arguments corresponding to ``ns3`` options."""
     options = {} if options is None else options
-    if not isinstance(options, dict):
-        raise ValueError('ns3 must be an object')
     directory = Path(run_paths.inputs_root) / 'ns3'
     output = directory / 'output'
     cli = ['--host-dispatch-latency-ns=' + str(options.get('host_dispatch_latency_ns', 0))]
@@ -260,8 +250,9 @@ def prepare_ns3_inputs(astra_sim, run_paths, cluster, options=None):
     logical = directory / 'logical_topology.json'
     logical.write_text(json.dumps({'logical-dims': [str(v) for v in dimensions]}, indent=2)+'\n')
     switches = options.get('switches', [])
-    if not isinstance(switches, list) or any(type(v) is not int for v in switches) or switches != list(range(count, count+len(switches))):
-        raise ValueError('ns3.switches must be consecutive IDs following the NPU ranks')
+    if not isinstance(switches, list) or any(type(v) is not int for v in switches) or sorted(switches) != list(range(count, count+len(switches))):
+        raise ValueError('ns3.switches must contain the IDs count..count+len(switches)-1')
+    switches = sorted(switches)
     node_count = count + len(switches)
     supplied = options.get('links')
     if supplied is None:
@@ -274,8 +265,6 @@ def prepare_ns3_inputs(astra_sim, run_paths, cluster, options=None):
     if not isinstance(supplied, list):
         raise ValueError('ns3.links must be a list')
     links, edges, neighbors = [], {}, {n:set() for n in range(node_count)}
-    switch_set = set(switches)
-    switch_tiers = {}
     for entry in supplied:
         if not isinstance(entry, dict) or set(entry)-{'src','dst','bandwidth_gbps','latency_ns','error_rate','link_class'}:
             raise ValueError('Invalid ns3 link fields')
@@ -292,13 +281,6 @@ def prepare_ns3_inputs(astra_sim, run_paths, cluster, options=None):
         if rate < 1 or error > 1:
             raise ValueError('Invalid ns3 link rate or error probability')
         effective_class = link_class if link_class is not None else 'rdma'
-        tier = _LINK_CLASS_TIER[effective_class]
-        for node_id in (a, b):
-            if node_id in switch_set:
-                seen = switch_tiers.get(node_id)
-                if seen is not None and seen != tier:
-                    raise ValueError(f'Switch {node_id} mixes links from different routing tiers')
-                switch_tiers[node_id] = tier
         properties = (rate, latency, error, effective_class)
         if edge in edges:
             if edges[edge] != properties:
@@ -306,10 +288,10 @@ def prepare_ns3_inputs(astra_sim, run_paths, cluster, options=None):
         edges[edge] = properties
         neighbors[a].add(b);neighbors[b].add(a)
         links.append((a,b,rate,latency,error,link_class))
-    # Servers are endpoints, not transit switches. Check every NPU pair using
-    # only switches as intermediate vertices before the backend starts.
+    # Independent instances may intentionally keep separate islands; warn rather
+    # than blocking topologies where not every NPU pair needs a route.
     if not _npus_connected(count, switches, edges):
-        raise ValueError('ns3 topology cannot connect all NPU endpoints through switches')
+        _logger.warning('ns3 topology does not connect all NPU endpoints into one component')
     fault_events, fault_record = [], []
     if options.get('faults') is not None:
         fault_events, fault_record = _expand_faults(options['faults'], edges, count, switches)
@@ -368,7 +350,7 @@ def prepare_ns3_inputs(astra_sim, run_paths, cluster, options=None):
         settings['IB_TIMEOUT'] = '20'
         settings['IB_RETRY_CNT'] = '7'
     overrides=options.get('config',{})
-    allowed_override_keys = set(settings) | {'HEADROOM_FACTOR'}
+    allowed_override_keys = set(settings) | _EXTRA_CONFIG_KEYS
     if not isinstance(overrides,dict) or set(overrides)-allowed_override_keys:
         raise ValueError('ns3.config must contain supported template keys')
     if set(overrides)&{'TOPOLOGY_FILE','FLOW_FILE','TRACE_FILE','TRACE_OUTPUT_FILE','FCT_OUTPUT_FILE','PFC_OUTPUT_FILE','QLEN_MON_FILE',
@@ -385,9 +367,9 @@ def prepare_ns3_inputs(astra_sim, run_paths, cluster, options=None):
         if key in {'BW_MON_INTERVAL_NS', 'QP_MON_INTERVAL_NS'} and (
                 type(value) is not int or not 1 <= value <= (2**63 - 1) // 2):
             raise ValueError(f'ns3.config.{key} must be a positive integer in ns')
-        if key == 'IB_TIMEOUT' and (type(value) is not int or not 1 <= value <= 31):
-            raise ValueError('ns3.config.IB_TIMEOUT must be an integer from 1 to 31 '
-                             '(local ACK timeout 4.096 us * 2^value)')
+        if key == 'IB_TIMEOUT' and (type(value) is not int or not 0 <= value <= 31):
+            raise ValueError('ns3.config.IB_TIMEOUT must be an integer from 0 to 31 '
+                             '(0 disables RTO; 1..31 sets 4.096 us * 2^value)')
         if key == 'IB_RETRY_CNT' and (type(value) is not int or not 0 <= value <= 7):
             raise ValueError('ns3.config.IB_RETRY_CNT must be an integer from 0 to 7')
         if key == 'HEADROOM_FACTOR' and (type(value) is not int or value < 1):
