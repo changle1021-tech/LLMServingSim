@@ -23,6 +23,7 @@ heterogeneous instances. Flags without that marker remain run-wide. See
 | --- | --- | --- | --- |
 | `--cluster-config` | path | `configs/cluster/single_node_single_instance.json` | Path to a cluster-config JSON. See **[Cluster config](./cluster-config)** |
 | `--network-backend` | choice | `analytical` | Network simulation backend: `analytical` (fast) or `ns3` (packet-level) |
+| `--ns3-fault-config` | path | `None` | Path to a standalone `ns3.fault_injection` JSON file; overrides `ns3.fault_injection` in the cluster config |
 
 ## Batching and scheduling
 

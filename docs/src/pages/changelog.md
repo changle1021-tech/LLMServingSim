@@ -15,19 +15,25 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
   The synthetic H100 profile supports local prefix reuse and window-page
   recycling. See the [request lifecycle](https://llmservingsim.ai/docs/simulator/request-lifecycle#deepseek-v41-flash-kv-pool-capacity).
 
-- Add run-time link fault injection to the ns-3 backend. `ns3.faults` takes
-  time-windowed `degrade`, `loss` and `down` faults on physical links, applies
-  them at the given simulation times, restores the link when the window ends and
-  logs every event to `faults.csv`. Faulted runs enable the RDMA queue pair's
-  local ACK timeout with NCCL's defaults (`IB_TIMEOUT=20`, about 4.29 s, and
-  `IB_RETRY_CNT=7`) plus duplicate-ACK handling, since the RDMA model otherwise
-  never recovers a lost final packet; exhausting the retries fails the run.
-  Runs without faults are unchanged. `down` requires a redundant switched
-  topology, and schedules that partition the NPUs are rejected before the
-  backend starts. Each link now draws
-  loss from its own random stream, so a static `error_rate` on several links
-  no longer produces identical drop sequences. Rebuild ns-3 with
-  `scripts/compile.sh --backend ns3`. See
+- Add v2 run-time link fault injection to the ns-3 backend under
+  `ns3.fault_injection` (replacing legacy `ns3.faults`, which now raises a
+  migration error). Each rule composes orthogonal `target` (`link` or `links`,
+  `direction: "both" | "forward"`), `effect` (`bandwidth`, `loss`, `delay` with
+  per-packet FIFO-preserving `jitter_ns`, and `down` with `hard` rerouting or
+  orthogonal `blackhole` silent drop), and `schedule` (`window` with optional
+  `end_ns`/`duration_ns`, or `periodic` flapping capped by `max_events`).
+  Global controls cover `enabled`, deterministic `seed` (`FAULT_SEED`),
+  `on_partition` (`"warn"` | `"error"`), `allow_cross_tier_fallback` (default
+  `false`, locking `down(mode="hard")` reroutes to each host pair's initial
+  tier unless explicitly opted in), `pump_window_ns`, and `rto`
+  (`ib_timeout`, `ib_retry_cnt`, mutually exclusive with `ns3.config.IB_*`).
+  `ns3.fault_injection` accepts either an inline JSON object or a standalone
+  JSON file path, and `--ns3-fault-config <path>` overrides it from the CLI.
+  Frontend compilation lives in `serving/core/ns3_faults.py` and backend
+  execution in `LinkFaultInjector` (`ns-3/scratch/fault_injector.h`), using a
+  fixed 9-column `faults.txt` / `faults.csv` protocol. Runs without active
+  faults (or `enabled: false`) are unchanged; non-ns3 backends warn and skip
+  active rules. Rebuild ns-3 with `scripts/compile.sh --backend ns3`. See
   [link fault injection](https://llmservingsim.ai/docs/simulator/ns3-backend#link-fault-injection).
 - Introduce [Simthesizer](https://simthesizer.ai/), a sibling project for
   coding-agent-driven simulator development, on the website's landing page.
