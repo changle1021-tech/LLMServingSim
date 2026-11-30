@@ -137,7 +137,7 @@ def _get_llm_converter():
     return _LLMConverter
 
 
-def generate_graph(batch, hardware, num_npus, node_id=0, instance_id=0, npu_offset=0, enable_local_offloading=False, event=False, workload_name=None, inputs_root=None, save_trace_text=False, *, trace):
+def generate_graph(batch, hardware, num_npus, node_id=0, instance_id=0, npu_offset=0, enable_local_offloading=False, event=False, workload_name=None, inputs_root=None, save_trace_text=False, *, trace, custom_coll_resolver=None, custom_coll_cache_key=None):
 
     if trace.byte_contract is not None:
         from .component_sizes import NATIVE_DSA, CONTEXTUAL_PROFILE
@@ -181,7 +181,7 @@ def generate_graph(batch, hardware, num_npus, node_id=0, instance_id=0, npu_offs
         write_trace(trace)
 
     cache_key = (_rows_digest(trace), num_npus, npu_offset,
-                 enable_local_offloading)
+                 enable_local_offloading, custom_coll_cache_key)
 
     cached = _ET_CACHE.get(cache_key)
     if cached is not None:
@@ -201,6 +201,7 @@ def generate_graph(batch, hardware, num_npus, node_id=0, instance_id=0, npu_offs
                  extra={"node_id": node_id, "instance_id": instance_id})
     converter = _get_llm_converter()(
         trace_path, output_path, num_npus, npu_offset, enable_local_offloading,
+        custom_coll_resolver=custom_coll_resolver,
     )
     converter.convert_rows(trace.header_line, indexed_cols(trace.rows))
 

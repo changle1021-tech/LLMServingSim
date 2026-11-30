@@ -38,6 +38,7 @@ from serving.core.power_model import *
 from serving.core.logger import *
 from serving.core.run_paths import build_run_paths, resolve_run_id
 from serving.core.ns3_config import ns3_backend_args, prepare_ns3_inputs
+from serving.core.ns3_nccl import Ns3NcclPlanner
 import sys as flush
 
 from pyinstrument import Profiler
@@ -750,17 +751,24 @@ def main():
     # ----------------------------------------- Set config -----------------------------------------
     # Automatic network, memory configuration
     # If you want to set more specific information such as latency, look at config.py and each json file
+    nccl_planner = None
     if network_backend == 'analytical':
         network=run_paths.network_config
         binary=os.path.join(astra_sim, "build/astra_analytical/build/AnalyticalAstra/bin/AnalyticalAstra")
     elif network_backend == 'ns3':
         _validate_ns3_run(args.cluster_config, raw_cluster_config.get("ns3"),
                           instance_runtime_configs)
+        ns3_options = raw_cluster_config.get("ns3")
         network, logical_topology = prepare_ns3_inputs(
-            astra_sim, run_paths, cluster, raw_cluster_config.get("ns3"))
+            astra_sim, run_paths, cluster, ns3_options)
+        if isinstance(ns3_options, dict) and ns3_options.get("nccl"):
+            manifest_path = os.path.join(run_paths.inputs_root, "ns3", "network_manifest.json")
+            nccl_planner = Ns3NcclPlanner.from_manifest(manifest_path, ns3_options.get("nccl"))
         binary=os.path.join(astra_sim, "extern/network_backend/ns-3/build/scratch/ns3.42-AstraSimNetwork-optimized")
     else:
         raise NotImplementedError("Only analytical and ns3 network backend are supported")
+    custom_coll_resolver = nccl_planner.resolve if nccl_planner is not None else None
+    custom_coll_cache_key = nccl_planner.cache_identity if nccl_planner is not None else None
     memory=run_paths.memory_config
     system=run_paths.system_config
     # ------------------------------------- Prepare simulation -------------------------------------
@@ -1192,7 +1200,9 @@ def main():
                                        workload_name=dp_workload_name,
                                        inputs_root=run_paths.inputs_root,
                                        save_trace_text=args.save_trace_text,
-                                       trace=trace_data)
+                                       trace=trace_data,
+                                       custom_coll_resolver=custom_coll_resolver,
+                                       custom_coll_cache_key=custom_coll_cache_key)
                         # ``fired[0]`` is the NPU that opened this member's
                         # round -- the one that owes ASTRA-Sim its graph. That is
                         # normally this very poll, and then it is answered
@@ -1285,7 +1295,9 @@ def main():
                                            workload_name=dp_workload_name,
                                            inputs_root=run_paths.inputs_root,
                                            save_trace_text=args.save_trace_text,
-                                           trace=trace_data)
+                                           trace=trace_data,
+                                           custom_coll_resolver=custom_coll_resolver,
+                                           custom_coll_cache_key=custom_coll_cache_key)
                             # See the twin block above: the NPU that opened a
                             # member's round owes its graph, and that is normally
                             # this poll.
@@ -1333,7 +1345,9 @@ def main():
                                    inst_cfg["enable_local_offloading"],
                                    inputs_root=run_paths.inputs_root,
                                    save_trace_text=args.save_trace_text,
-                                   trace=trace_data)
+                                   trace=trace_data,
+                                   custom_coll_resolver=custom_coll_resolver,
+                                   custom_coll_cache_key=custom_coll_cache_key)
                     workload = get_workload(new_req, instance["hardware"], instance_id,
                                             inputs_root=run_paths.inputs_root)
                     controller.write_flush(p, workload)

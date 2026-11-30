@@ -5,6 +5,8 @@ from pathlib import Path
 
 import yaml
 
+from .ns3_nccl import validate_nccl_config
+
 
 # Congestion-control modes implemented by the checked-in RdmaHw. The template
 # value is not trusted: an unimplemented mode silently disables rate control.
@@ -228,9 +230,11 @@ def prepare_ns3_inputs(astra_sim, run_paths, cluster, options=None):
         'links', 'switches', 'packet_payload_size', 'config',
         'host_dispatch_latency_ns', 'faults',
         'max_subflows', 'pxn', 'pxn_chunk', 'dump_routes', 'route_policy',
+        'nccl',
     }
     if unknown:
         raise ValueError(f'Unknown ns3 settings: {sorted(unknown)}')
+    nccl_cfg = validate_nccl_config(options.get('nccl'))
     host_delay = options.get('host_dispatch_latency_ns', 0)
     if type(host_delay) is not int or not 0 <= host_delay <= 2**63-1:
         raise ValueError('ns3.host_dispatch_latency_ns must be a nonnegative int64')
@@ -416,5 +420,7 @@ def prepare_ns3_inputs(astra_sim, run_paths, cluster, options=None):
         manifest['dump_routes'] = dump_routes
     if route_policy_path is not None:
         manifest['route_policy'] = route_policy_path
+    if nccl_cfg is not None:
+        manifest['nccl'] = nccl_cfg
     (directory/'network_manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
     return str(config),str(logical)
