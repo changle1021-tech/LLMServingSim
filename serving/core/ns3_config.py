@@ -20,6 +20,7 @@ DEFAULT_PACKET_PAYLOAD_SIZE = 1000
 SUPPORTED_LINK_CLASSES = ('nvlink', 'supernode', 'rdma', 'interconnect')
 SUPPORTED_PXN_MODES = ('off', 'sender', 'receiver')
 DEFAULT_MAX_SUBFLOWS = 1
+DEFAULT_MIN_SUBFLOW_BYTES = 8192
 DEFAULT_PXN_MODE = 'off'
 DEFAULT_PXN_CHUNK = 128 * 1024
 _EXTRA_CONFIG_KEYS = {'IB_TIMEOUT', 'IB_RETRY_CNT', 'HEADROOM_FACTOR', 'LINK_DOWN', 'NIC_TOTAL_PAUSE_TIME'}
@@ -97,6 +98,8 @@ def ns3_backend_args(run_paths, options=None):
     max_subflows = options.get('max_subflows', DEFAULT_MAX_SUBFLOWS)
     if max_subflows != DEFAULT_MAX_SUBFLOWS:
         cli.append('--max-subflows=' + str(max_subflows))
+    if 'min_subflow_bytes' in options:
+        cli.append('--min-subflow-bytes=' + str(options['min_subflow_bytes']))
     pxn = options.get('pxn', DEFAULT_PXN_MODE)
     if pxn != DEFAULT_PXN_MODE:
         cli.append('--pxn=' + str(pxn))
@@ -124,7 +127,7 @@ def prepare_ns3_inputs(astra_sim, run_paths, cluster, options=None, base_dirs=()
     unknown = set(options) - {
         'links', 'switches', 'packet_payload_size', 'config',
         'host_dispatch_latency_ns', 'fault_injection',
-        'max_subflows', 'pxn', 'pxn_chunk', 'dump_routes', 'route_policy',
+        'max_subflows', 'min_subflow_bytes', 'pxn', 'pxn_chunk', 'dump_routes', 'route_policy',
         'nccl',
     }
     if unknown:
@@ -136,6 +139,13 @@ def prepare_ns3_inputs(astra_sim, run_paths, cluster, options=None, base_dirs=()
     max_subflows = options.get('max_subflows', DEFAULT_MAX_SUBFLOWS)
     if type(max_subflows) is not int or not 0 <= max_subflows <= _UINT32_MAX:
         raise ConfigError('ns3.max_subflows must be a nonnegative uint32', path='/ns3/max_subflows')
+    min_subflow_bytes_explicit = 'min_subflow_bytes' in options
+    if min_subflow_bytes_explicit:
+        min_subflow_bytes = options['min_subflow_bytes']
+        if type(min_subflow_bytes) is not int or not 1 <= min_subflow_bytes <= _UINT64_MAX:
+            raise ConfigError('ns3.min_subflow_bytes must be a positive uint64', path='/ns3/min_subflow_bytes')
+    else:
+        min_subflow_bytes = None
     pxn = options.get('pxn', DEFAULT_PXN_MODE)
     if not isinstance(pxn, str) or pxn not in SUPPORTED_PXN_MODES:
         raise ConfigError(f'ns3.pxn must be one of {list(SUPPORTED_PXN_MODES)}', path='/ns3/pxn')
@@ -218,7 +228,10 @@ def prepare_ns3_inputs(astra_sim, run_paths, cluster, options=None, base_dirs=()
     for key,name in [('FLOW_FILE','flow.txt'),('TRACE_FILE','trace.txt'),('TRACE_OUTPUT_FILE','mix.tr'),
                      ('FCT_OUTPUT_FILE','fct.txt'),('PFC_OUTPUT_FILE','pfc.txt'),('QLEN_MON_FILE','qlen.txt'),
                      ('BW_MON_FILE','port_bandwidth.csv'),('RATE_MON_FILE','qp_rate.csv'),
-                     ('NETWORK_MONITOR_SUMMARY_FILE','network_stats.json')]:
+                     ('NETWORK_MONITOR_SUMMARY_FILE','network_stats.json'),
+                     ('COMM_COLL_TRACE_FILE','comm_collectives.csv'),
+                     ('COMM_MSG_TRACE_FILE','comm_messages.csv'),
+                     ('COMM_FLOW_TRACE_FILE','comm_subflows.csv')]:
         replacements[key]=str(output/name)
     for key in ('FLOW_FILE','TRACE_FILE'):
         Path(replacements[key]).write_text('0\n')
@@ -246,7 +259,7 @@ def prepare_ns3_inputs(astra_sim, run_paths, cluster, options=None, base_dirs=()
     # Frontend-owned monitor keys do not require changes to the ns-3 template.
     # Unlike packet tracing, periodic counter output is small enough for normal runs.
     settings.update(ENABLE_NETWORK_MONITOR='1', BW_MON_INTERVAL_NS='1000000',
-                    QP_MON_INTERVAL_NS='10000')
+                    QP_MON_INTERVAL_NS='10000', ENABLE_COMM_TRACE='0')
     if fault_plan.active:
         settings.update(fault_plan.config_settings)
     allowed_override_keys = set(settings) | _EXTRA_CONFIG_KEYS
@@ -254,6 +267,7 @@ def prepare_ns3_inputs(astra_sim, run_paths, cluster, options=None, base_dirs=()
         raise ValueError('ns3.config must contain supported template keys')
     if set(overrides)&{'TOPOLOGY_FILE','FLOW_FILE','TRACE_FILE','TRACE_OUTPUT_FILE','FCT_OUTPUT_FILE','PFC_OUTPUT_FILE','QLEN_MON_FILE',
                        'BW_MON_FILE','RATE_MON_FILE','NETWORK_MONITOR_SUMMARY_FILE',
+                       'COMM_COLL_TRACE_FILE','COMM_MSG_TRACE_FILE','COMM_FLOW_TRACE_FILE',
                        'FAULT_FILE','FAULT_LOG_FILE','FAULT_SEED','FAULT_PUMP_WINDOW_NS',
                        'FAULT_ALLOW_CROSS_TIER_FALLBACK'}:
         raise ValueError('ns3 output, topology, and fault_injection keys are managed automatically')
@@ -265,6 +279,8 @@ def prepare_ns3_inputs(astra_sim, run_paths, cluster, options=None, base_dirs=()
                              + ', '.join(f'{mode} ({name})' for mode, name in SUPPORTED_CC_MODES.items()))
         if key == 'ENABLE_NETWORK_MONITOR' and (type(value) not in (bool, int) or value not in (0, 1)):
             raise ValueError('ns3.config.ENABLE_NETWORK_MONITOR must be 0 or 1')
+        if key == 'ENABLE_COMM_TRACE' and (type(value) not in (bool, int) or value not in (0, 1, 2)):
+            raise ValueError('ns3.config.ENABLE_COMM_TRACE must be 0, 1, or 2')
         if key in {'BW_MON_INTERVAL_NS', 'QP_MON_INTERVAL_NS'} and (
                 type(value) is not int or not 1 <= value <= (2**63 - 1) // 2):
             raise ValueError(f'ns3.config.{key} must be a positive integer in ns')
@@ -297,7 +313,11 @@ def prepare_ns3_inputs(astra_sim, run_paths, cluster, options=None, base_dirs=()
         cc_mode=int(settings['CC_MODE']),cc_algorithm=SUPPORTED_CC_MODES[int(settings['CC_MODE'])],
         common_bandwidth_unit='GiB/s',explicit_bandwidth_unit='Gbit/s',latency_unit='ns',
         host_dispatch_latency_ns=host_delay,
-        max_subflows=max_subflows,pxn=pxn,pxn_chunk=pxn_chunk,
+        max_subflows=max_subflows,
+        min_subflow_bytes=(min_subflow_bytes if min_subflow_bytes_explicit
+                           else max(DEFAULT_MIN_SUBFLOW_BYTES, payload)),
+        pxn=pxn,pxn_chunk=pxn_chunk,
+        comm_trace_level=int(settings['ENABLE_COMM_TRACE']),
     )
     if fault_plan.manifest is not None:
         manifest['fault_injection'] = fault_plan.manifest

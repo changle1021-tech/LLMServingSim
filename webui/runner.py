@@ -207,9 +207,19 @@ class RunManager:
                 ns3_block = dict(cluster.get("ns3") or {})
                 ns3_cfg = dict(ns3_block.get("config") or {})
                 ns3_cfg.setdefault("ENABLE_NETWORK_MONITOR", 1)
+                ns3_cfg.setdefault("ENABLE_COMM_TRACE", 2)
                 ns3_block["config"] = ns3_cfg
                 ns3_block.setdefault("dump_routes", True)
                 cluster["ns3"] = ns3_block
+            ns3_cfg = (cluster.get("ns3") or {}).get("config") or {}
+            for _flag_key in ("ENABLE_COMM_TRACE", "ENABLE_NETWORK_MONITOR"):
+                _raw = ns3_cfg.get(_flag_key)
+                try:
+                    if _raw is not None and int(_raw) > 0:
+                        cli["keep_inputs"] = True
+                        break
+                except (TypeError, ValueError):
+                    pass
         effective_spec = dict(spec)
         effective_spec["cli"] = cli
 
@@ -372,6 +382,18 @@ class RunManager:
                 rec.status = "failed"
                 rec.error = _extract_failure_reason(rdir, proc.returncode)
             self._persist_status(rec)
+
+        # Background warm-up of comm_trace SQLite index so opening the trace tab is instant
+        if rec.status == "succeeded" and rec.backend == "ns3":
+            ns3_dir = self.repo_root / "astra-sim" / "inputs" / "runs" / run_id / "ns3"
+            if (ns3_dir / "output" / "comm_collectives.csv").is_file():
+                def _prebuild_comm_trace(rd: Path = rdir, nd: Path = ns3_dir) -> None:
+                    try:
+                        from .comm_trace import ensure_comm_trace_db
+                        ensure_comm_trace_db(rd, nd)
+                    except Exception:
+                        pass
+                threading.Thread(target=_prebuild_comm_trace, daemon=True).start()
 
         # Auto-generate ns-3 interactive HTML dashboard if requested
         if (

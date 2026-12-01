@@ -149,6 +149,27 @@ def list_models(repo_root: Path) -> list[dict[str, Any]]:
     return results
 
 
+def _extract_npu_mem_defaults(loaded: dict[str, Any]) -> dict[str, float | int]:
+    """Extract numeric ``npu_mem`` defaults (mem_size, mem_bw, mem_latency) from hardware.yaml."""
+    out: dict[str, float | int] = {}
+    raw_defaults = loaded.get("defaults")
+    raw_npu = raw_defaults.get("npu_mem") if isinstance(raw_defaults, dict) else None
+    if isinstance(raw_npu, dict):
+        for key in ("mem_size", "mem_bw", "mem_latency"):
+            entry = raw_npu.get(key)
+            val = entry.get("value") if isinstance(entry, dict) else entry
+            if isinstance(val, (int, float)) and not isinstance(val, bool):
+                out[key] = val
+    spec = loaded.get("spec")
+    if isinstance(spec, dict):
+        if "mem_size" not in out and isinstance(spec.get("memory_total_gib"), (int, float)):
+            out["mem_size"] = spec["memory_total_gib"]
+        if "mem_bw" not in out and isinstance(spec.get("memory_bw_gbps"), (int, float)):
+            out["mem_bw"] = spec["memory_bw_gbps"]
+    out.setdefault("mem_latency", 0)
+    return out
+
+
 def list_hardware(repo_root: Path) -> list[dict[str, Any]]:
     """Scan ``profiler/perf/<hw>/`` for profiled hardware and available models."""
     perf_dir = repo_root / "profiler" / "perf"
@@ -158,20 +179,36 @@ def list_hardware(repo_root: Path) -> list[dict[str, Any]]:
     for hw_dir in sorted(p for p in perf_dir.iterdir() if p.is_dir()):
         profiled_models: list[str] = []
         for sub in sorted(hw_dir.iterdir()):
-            if sub.is_dir():
+            if not sub.is_dir():
+                continue
+            # Perf layout is profiler/perf/<hw>/<org>/<model>/<variant>/...
+            nested = [
+                child for child in sorted(sub.iterdir())
+                if child.is_dir() and any(
+                    (g.is_dir() and ((g / "meta.yaml").is_file() or any(g.glob("tp*"))))
+                    for g in child.iterdir()
+                )
+            ]
+            if nested:
+                for child in nested:
+                    profiled_models.append(f"{sub.name}/{child.name}")
+            else:
                 profiled_models.append(sub.name)
         defaults: dict[str, Any] = {}
+        npu_mem: dict[str, float | int] = {}
         try:
             from serving.core.hardware_defaults import load_hardware_yaml
             loaded = load_hardware_yaml(hw_dir.name)
             if isinstance(loaded, dict):
                 defaults = loaded
+                npu_mem = _extract_npu_mem_defaults(loaded)
         except Exception:
             pass
         results.append({
             "name": hw_dir.name,
             "profiled_models": profiled_models,
             "defaults": defaults,
+            "npu_mem": npu_mem,
         })
     return results
 
@@ -187,6 +224,8 @@ CURATED_CLUSTER_TEMPLATES: list[tuple[str, str]] = [
     ("dual_node_moe_dp_ep_intra_inter_instance.json", "双节点 MoE 跨节点 DP+EP"),
     ("four_node_moe_tp2dp4ep8_tiered.json", "四节点 MoE 分层拓扑 [ns-3]"),
     ("four_node_moe_tp2dp4ep8_clos.json", "四节点 MoE Clos 拓扑 [ns-3]"),
+    ("h100_deepseek_v41_dp16_ep16.json", "H100 双节点 DeepSeek-V4.1-Flash 混部 DP16+EP16 [ns-3]"),
+    ("h100_deepseek_v41_pd_16p16d_tp8pp2ep8.json", "H100 四节点 DeepSeek-V4.1-Flash PD 分离 16P+16D [ns-3]"),
 ]
 
 

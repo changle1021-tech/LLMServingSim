@@ -10,6 +10,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,360 @@ from typing import Any
 _VALID_CC_MODES = {1, 3, 7, 8, 10}
 _VALID_FAULT_EFFECTS = {"bandwidth", "loss", "delay", "down"}
 _VALID_DOWN_MODES = {"hard", "blackhole"}
+
+_HAS_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+
+_BACKEND_EXACT_MESSAGES: dict[str, str] = {
+    "Logical ns3 dimensions do not cover all NPUs": (
+        "ns-3 逻辑维度乘积无法覆盖全部 NPU（所有实例的 tp_size / pp_size / dp_group 必须构成规整的逻辑网格，"
+        "请检查各实例并行度与 dp_group 设置，或确认是否存在异构/未配对实例）"
+    ),
+    "ns3.switches must contain the IDs count..count+len(switches)-1": (
+        "ns3.switches 的交换机编号必须从 NPU 总数开始连续递增（total_npus .. total_npus+交换机数-1），"
+        "请修正编号或重新生成拓扑"
+    ),
+    "Explicit ns3 switches require explicit links": (
+        "已显式配置 ns3.switches，必须同时配置 ns3.links 链路列表"
+    ),
+    "ns3 must be an object": "ns3 配置必须是 JSON 对象",
+    "ns3.links must be a list": "ns3.links 必须是数组",
+    "Invalid ns3 link fields": "ns3.links 中存在非法或缺失的链路字段（请检查 src、dst、rate、latency 等字段）",
+    "Invalid ns3 link endpoints": "ns3.links 中存在无效的端点 ID（节点编号越界或出现自环）",
+    "Invalid ns3 link rate or error probability": "ns3.links 中的带宽必须为正数，且误码率（error_rate）必须在 [0, 1] 之间",
+    "Parallel ns3 links must have identical rate, latency, error rate and link_class": (
+        "同一对端点之间的并行链路必须具有相同的带宽、延迟、误码率和 link_class"
+    ),
+    "ns3.config must contain supported template keys": "ns3.config 中包含不受支持的配置键",
+    "ns3.packet_payload_size must be an integer between 64 and 65500": (
+        "ns3.packet_payload_size 必须是 64 到 65500 之间的整数"
+    ),
+    "ns3 output, topology, and fault_injection keys are managed automatically": (
+        "ns3.config 中的输出路径、拓扑文件及故障注入相关键由仿真器自动管理，请勿手动覆写"
+    ),
+    "Use ns3.packet_payload_size to set the packet payload": (
+        "请使用 ns3.packet_payload_size 设置报文负载大小，勿在 ns3.config 中设置 PACKET_PAYLOAD_SIZE"
+    ),
+    "ns3.config.ENABLE_NETWORK_MONITOR must be 0 or 1": "ns3.config.ENABLE_NETWORK_MONITOR 必须为 0 或 1",
+    "ns3.config.ENABLE_COMM_TRACE must be 0, 1, or 2": "ns3.config.ENABLE_COMM_TRACE 必须为 0、1 或 2",
+    "ns3.config.IB_RETRY_CNT must be an integer from 0 to 7": "ns3.config.IB_RETRY_CNT 必须是 0 到 7 之间的整数",
+    "ns3.config.HEADROOM_FACTOR must be a positive integer": "ns3.config.HEADROOM_FACTOR 必须是正整数",
+    "ns3.host_dispatch_latency_ns must be a nonnegative int64": "ns3.host_dispatch_latency_ns 必须是非负 64 位整数",
+    "ns3.max_subflows must be a nonnegative uint32": "ns3.max_subflows 必须是非负 32 位整数",
+    "ns3.min_subflow_bytes must be a positive uint64": "ns3.min_subflow_bytes 必须是正 64 位整数",
+    "ns3.pxn_chunk must be a positive uint64": "ns3.pxn_chunk 必须是正 64 位整数",
+    "ns3.dump_routes must be a boolean or a non-empty file path": "ns3.dump_routes 必须是布尔值或非空文件路径",
+    "ns3.route_policy path must be a non-empty string": "ns3.route_policy 路径必须是非空字符串",
+    "ns3.route_policy must be a JSON file path or an object": "ns3.route_policy 必须是 JSON 文件路径或对象",
+    "ns3.fault_injection file path must be a non-empty string": "ns3.fault_injection 文件路径必须是非空字符串",
+    "ns3.fault_injection must be an object or a JSON file path": "ns3.fault_injection 必须是 JSON 对象或 JSON 文件路径",
+    "ns3.fault_injection.rto must be an object": "ns3.fault_injection.rto 必须是 JSON 对象",
+    "ns3.fault_injection.faults must be a list": "ns3.fault_injection.faults 必须是数组",
+    "Do not specify IB_TIMEOUT / IB_RETRY_CNT in both ns3.fault_injection.rto and ns3.config; use ns3.fault_injection.rto": (
+        "请勿同时在 ns3.fault_injection.rto 和 ns3.config 中设置 IB_TIMEOUT / IB_RETRY_CNT，请统一使用 ns3.fault_injection.rto"
+    ),
+    "ns3.nccl must be a boolean or an object": "ns3.nccl 必须是布尔值或 JSON 对象",
+    "ns3.nccl.ops must be a non-empty list of allreduce, allgather, reducescatter": (
+        "ns3.nccl.ops 必须是由 allreduce、allgather、reducescatter 组成的非空数组"
+    ),
+    "ns3.nccl.pxn must be a boolean": "ns3.nccl.pxn 必须是布尔值",
+    "ns3.nccl.ll128 must be a boolean or null": "ns3.nccl.ll128 必须是布尔值或 null",
+    "ns3.nccl.net_latency_us must be a non-negative number": "ns3.nccl.net_latency_us 必须是非负数值",
+    "ns3.nccl.min_ctas cannot exceed max_ctas": "ns3.nccl.min_ctas 不能大于 max_ctas",
+    "ns3.nccl.graph must be an object with 'ring' and 'tree'": "ns3.nccl.graph 必须是包含 'ring' 和 'tree' 的对象",
+    "hardware defaults.collective_links must be a mapping": "硬件默认配置中的 collective_links 必须是对象映射",
+}
+
+_BACKEND_REGEX_RULES: list[tuple[re.Pattern[str], Any]] = [
+    (
+        re.compile(r"^ns3\.faults\b.*|.*legacy.*ns3\.faults.*", re.IGNORECASE),
+        lambda m: "不支持旧版 ns3.faults 字段，请改用新版 ns3.fault_injection 配置",
+    ),
+    (
+        re.compile(r"^ns3\.config\.CC_MODE must be one of (.+)$"),
+        lambda m: f"ns3.config.CC_MODE 必须是以下模式之一：{m.group(1)}",
+    ),
+    (
+        re.compile(r"^ns3\.config\.IB_TIMEOUT must be an integer from 0 to 31.*$"),
+        lambda m: "ns3.config.IB_TIMEOUT 必须是 0 到 31 之间的整数（0 表示关闭 RTO；1..31 表示 4.096 us × 2^值）",
+    ),
+    (
+        re.compile(r"^ns3\.config\.(\S+) must be a positive integer in ns$"),
+        lambda m: f"ns3.config.{m.group(1)} 必须是正整数（单位：ns）",
+    ),
+    (
+        re.compile(r"^Invalid ns3 config value for (\S+)$"),
+        lambda m: f"ns3.config.{m.group(1)} 的配置值无效",
+    ),
+    (
+        re.compile(r"^Unknown ns3 settings: (.+)$"),
+        lambda m: f"ns3 中存在未知配置项：{m.group(1)}",
+    ),
+    (
+        re.compile(r"^Unknown ns3\.nccl settings: (.+)$"),
+        lambda m: f"ns3.nccl 中存在未知配置项：{m.group(1)}",
+    ),
+    (
+        re.compile(r"^ns3\.pxn must be one of (.+)$"),
+        lambda m: f"ns3.pxn 必须是 {m.group(1)} 之一",
+    ),
+    (
+        re.compile(r"^ns3 link_class must be one of (.+)$"),
+        lambda m: f"ns3 链路的 link_class 必须是 {m.group(1)} 之一",
+    ),
+    (
+        re.compile(r"^ns3 requires uniform (\S+), or explicit ns3\.links$"),
+        lambda m: f"ns-3 默认拓扑要求 {m.group(1)} 为统一标量，或请显式配置 ns3.links",
+    ),
+    (
+        re.compile(r"^DP group '([^']+)': (tp_size|ep_size|pp_size) mismatch \((.+?) vs (.+?)\)$"),
+        lambda m: f"DP 组 '{m.group(1)}' 内各实例的 {m.group(2)} 不一致（{m.group(3)} 与 {m.group(4)}）",
+    ),
+    (
+        re.compile(r"^DP group '([^']+)': ep_size \((\d+)\) not divisible by dp_group_size \((\d+)\)$"),
+        lambda m: f"DP 组 '{m.group(1)}' 的 ep_size ({m.group(2)}) 不能被组内实例数 dp_group_size ({m.group(3)}) 整除",
+    ),
+    (
+        re.compile(r"^DP group '([^']+)': local_ep \((\d+)\) > tp_size \((\d+)\)$"),
+        lambda m: f"DP 组 '{m.group(1)}' 的单实例专家并行度 local_ep ({m.group(2)}) 大于 tp_size ({m.group(3)})",
+    ),
+    (
+        re.compile(r"^num_npus \((\d+)\) not divisible by (tp_size|pp_size) \((\d+)\)$"),
+        lambda m: f"num_npus ({m.group(1)}) 不能被 {m.group(2)} ({m.group(3)}) 整除",
+    ),
+    (
+        re.compile(r"^num_npus \((\d+)\) != tp_size \((\d+)\) \* pp_size \((\d+)\)$"),
+        lambda m: f"num_npus ({m.group(1)}) 与 tp_size ({m.group(2)}) * pp_size ({m.group(3)}) 不相等",
+    ),
+    (
+        re.compile(r"^Parallelism degrees must be >= 1: (.+)$"),
+        lambda m: f"并行度必须 >= 1：{m.group(1)}",
+    ),
+    (
+        re.compile(r"^ep_size \((\d+)\) > tp_size \((\d+)\) requires dp_group to be set$"),
+        lambda m: f"ep_size ({m.group(1)}) > tp_size ({m.group(2)}) 时必须设置 dp_group",
+    ),
+    (
+        re.compile(r"^pp_size \((\d+)\) exceeds the model's transformer block count \((\d+)\).*$"),
+        lambda m: f"pp_size ({m.group(1)}) 超过了模型层数 ({m.group(2)})，流水线阶段不能为空",
+    ),
+    (
+        re.compile(r"^ep_size \((\d+)\) must divide the model's expert count \((\d+)\)$"),
+        lambda m: f"ep_size ({m.group(1)}) 必须能整除模型专家数 ({m.group(2)})",
+    ),
+    (
+        re.compile(r"^Number of nodes \((\d+)\) does not match 'num_nodes' \((\d+)\)\.?$"),
+        lambda m: f"实际节点数 ({m.group(1)}) 与 num_nodes ({m.group(2)}) 不一致",
+    ),
+    (
+        re.compile(r"^Number of instances \((\d+)\) does not match 'num_instances' \((\d+)\)\.?$"),
+        lambda m: f"实际实例数 ({m.group(1)}) 与 num_instances ({m.group(2)}) 不一致",
+    ),
+    (
+        re.compile(r"^Invalid pd_type '([^']*)' in instance (\d+)\..*$"),
+        lambda m: f"实例 {m.group(2)} 的 pd_type '{m.group(1)}' 无效，必须为 'prefill'、'decode' 或留空",
+    ),
+    (
+        re.compile(r"^'([^']+)' must have exactly (\d+) value\(s\) to match the ASTRA-Sim topology dimensions, but got (\d+)\.?$"),
+        lambda m: f"'{m.group(1)}' 需要恰好 {m.group(2)} 个值以匹配 ASTRA-Sim 拓扑维度，当前提供了 {m.group(3)} 个",
+    ),
+    (
+        re.compile(r"^Invalid location for ([^:]+): '([^']+)'\. Not found in memory configuration.*$"),
+        lambda m: f"内存放置位置 {m.group(1)}='{m.group(2)}' 无效，未在内存配置中找到该设备",
+    ),
+    (
+        re.compile(r"^Unknown memory placement name '([^']+)'$"),
+        lambda m: f"未知的内存放置位置名称 '{m.group(1)}'",
+    ),
+    (
+        re.compile(r"^Faults '([^']+)' and '([^']+)' overlap on axis '([^']+)' for link direction (.+)$"),
+        lambda m: f"故障规则 '{m.group(1)}' 与 '{m.group(2)}' 在有向链路 {m.group(4)}（类型 '{m.group(3)}'）上时间重叠",
+    ),
+    (
+        re.compile(r"^ns3\.fault_injection fault '([^']+)' partitions (same-tier )?NPU endpoints when (\S+) link (.+) goes down$"),
+        lambda m: (
+            f"故障规则 '{m.group(1)}' 断开 {m.group(3)} 链路 {m.group(4)} 后会导致"
+            f"{'同层 ' if m.group(2) else ''}NPU 端点网络分区（完全不通）；若需允许临时断链请将 on_partition 设为 warn"
+        ),
+    ),
+    (
+        re.compile(r"^Duplicate fault id '([^']+)' in ns3\.fault_injection\.faults$"),
+        lambda m: f"故障规则 ID '{m.group(1)}' 重复",
+    ),
+    (
+        re.compile(r"^ns3\.fault_injection expands to more than max_events=(\d+) events.*$"),
+        lambda m: f"故障规则展开后的总事件数超过上限 max_events={m.group(1)}，请增大 period_ns、缩短时间范围或调高 max_events",
+    ),
+    (
+        re.compile(r"^(.+?)\.schedule expands to (\d+) events, exceeding max_events=(\d+)$"),
+        lambda m: f"{m.group(1)}.schedule 展开后产生 {m.group(2)} 条事件，超过 max_events={m.group(3)} 上限",
+    ),
+    (
+        re.compile(r"^(.+?)\.target\.direction 'forward' is not supported for down\(mode='hard'\).*$"),
+        lambda m: f"{m.group(1)}：down(mode='hard') 不支持单向 forward，请改用 direction='both' 或 mode='blackhole'",
+    ),
+    (
+        re.compile(r"^(.+?) has unknown fields: (.+)$"),
+        lambda m: f"{m.group(1)} 包含未知字段：{m.group(2)}",
+    ),
+    (
+        re.compile(r"^(.+?) has fields not valid for (\S+): (.+)$"),
+        lambda m: f"{m.group(1)} 包含不适用于 {m.group(2)} 的字段：{m.group(3)}",
+    ),
+    (
+        re.compile(r"^(.+?) (\[[^\]]+\]) is not a configured ns3 link$"),
+        lambda m: f"{m.group(1)} 中的链路 {m.group(2)} 不在当前 ns3.links 拓扑中",
+    ),
+    (
+        re.compile(r"^(.+?)\.target contains duplicate link (.+)$"),
+        lambda m: f"{m.group(1)}.target 包含重复链路 {m.group(2)}",
+    ),
+    (
+        re.compile(r"^(.+?) must not be a self-loop$"),
+        lambda m: f"{m.group(1)} 不能是自环链路",
+    ),
+    (
+        re.compile(r"^(.+?) must be a \[src, dst\] pair of node IDs$"),
+        lambda m: f"{m.group(1)} 必须是 [src, dst] 节点 ID 二元组",
+    ),
+    (
+        re.compile(r"^(.+?) must specify exactly one of (.+)$"),
+        lambda m: f"{m.group(1)} 必须且只能指定以下字段之一：{m.group(2)}",
+    ),
+    (
+        re.compile(r"^(.+?) and (\S+) are mutually exclusive$"),
+        lambda m: f"{m.group(1)} 与 {m.group(2)} 不能同时指定",
+    ),
+    (
+        re.compile(r"^(.+?) must be greater than (\S+)$"),
+        lambda m: f"{m.group(1)} 必须大于 {m.group(2)}",
+    ),
+    (
+        re.compile(r"^(.+?)\.id must match .*$"),
+        lambda m: f"{m.group(1)}.id 格式无效（仅允许 1~64 位字母、数字、下划线、点或短横线，不能包含空格或逗号）",
+    ),
+    (
+        re.compile(r"^(.+?)\.effect\.error_rate must be a probability in \(0, 1\]$"),
+        lambda m: f"{m.group(1)}.effect.error_rate 必须是 (0, 1] 范围内的概率值",
+    ),
+    (
+        re.compile(r"^(.+?)\.effect\.mode must be '([^']+)' or '([^']+)'$"),
+        lambda m: f"{m.group(1)}.effect.mode 必须是 '{m.group(2)}' 或 '{m.group(3)}'",
+    ),
+    (
+        re.compile(r"^(.+?)\.effect\.mode must be '([^']+)'$"),
+        lambda m: f"{m.group(1)}.effect.mode 必须是 '{m.group(2)}'",
+    ),
+    (
+        re.compile(r"^(.+?)\.schedule\.mode must be 'window' or 'periodic'$"),
+        lambda m: f"{m.group(1)}.schedule.mode 必须是 'window' 或 'periodic'",
+    ),
+    (
+        re.compile(r"^(.+?) exceeds int64.*$"),
+        lambda m: f"{m.group(1)} 超出 64 位整数上限",
+    ),
+    (
+        re.compile(r"^Invalid JSON in ns3\.fault_injection file '([^']+)': (.+)$"),
+        lambda m: f"故障配置文件 '{m.group(1)}' 不是有效的 JSON：{m.group(2)}",
+    ),
+    (
+        re.compile(r"^ns3\.fault_injection file '([^']+)' must contain a JSON object$"),
+        lambda m: f"故障配置文件 '{m.group(1)}' 必须包含 JSON 对象",
+    ),
+    (
+        re.compile(r"^ns3\.nccl\.(\S+) must be 'auto' or a non-empty list of (.+)$"),
+        lambda m: f"ns3.nccl.{m.group(1)} 必须是 'auto' 或由 {m.group(2)} 组成的非空数组",
+    ),
+    (
+        re.compile(r"^ns3\.nccl\.algo has no valid algorithm for (\S+)$"),
+        lambda m: f"ns3.nccl.algo 未给 {m.group(1)} 提供有效算法",
+    ),
+    (
+        re.compile(r"^ns3\.nccl\.(\S+) must be an integer in 1\.\.(\d+)$"),
+        lambda m: f"ns3.nccl.{m.group(1)} 必须是 1 到 {m.group(2)} 之间的整数",
+    ),
+    (
+        re.compile(r"^Invalid ns3\.nccl\.graph\.(\S+): (.+)$"),
+        lambda m: f"ns3.nccl.graph.{m.group(1)} 无效：{m.group(2)}",
+    ),
+    (
+        re.compile(r"^Unsupported collective link: (.+)$"),
+        lambda m: f"不支持的 collective_links 通信操作：{m.group(1)}",
+    ),
+    (
+        re.compile(r"^collective_links\.(\S+) must be a nonempty object$"),
+        lambda m: f"collective_links.{m.group(1)} 必须是非空对象",
+    ),
+    (
+        re.compile(r"^Unknown link setting in collective_links\.(\S+)$"),
+        lambda m: f"collective_links.{m.group(1)} 包含未知链路字段",
+    ),
+    (
+        re.compile(r"^(.+?) must contain finite positive bandwidths or nonnegative latencies$"),
+        lambda m: f"{m.group(1)} 必须包含有限的正带宽或非负延迟",
+    ),
+    (
+        re.compile(r"^(.+?) must be a finite number$"),
+        lambda m: f"{m.group(1)} 必须是有限数值",
+    ),
+    (
+        re.compile(r"^(.+?) must be finite$"),
+        lambda m: f"{m.group(1)} 必须是有限数值",
+    ),
+    (
+        re.compile(r"^(.+?) must be positive$"),
+        lambda m: f"{m.group(1)} 必须为正数",
+    ),
+    (
+        re.compile(r"^(.+?) must be nonnegative$"),
+        lambda m: f"{m.group(1)} 必须为非负数",
+    ),
+    (
+        re.compile(r"^(.+?) must be an integer in \[([^,]+), ([^\]]+)\]$"),
+        lambda m: f"{m.group(1)} 必须是 [{m.group(2)}, {m.group(3)}] 范围内的整数",
+    ),
+    (
+        re.compile(r"^(.+?) must be a boolean$"),
+        lambda m: f"{m.group(1)} 必须是布尔值",
+    ),
+    (
+        re.compile(r"^(.+?) must be an object$"),
+        lambda m: f"{m.group(1)} 必须是 JSON 对象",
+    ),
+    (
+        re.compile(r"^(.+?) must be one of (.+)$"),
+        lambda m: f"{m.group(1)} 必须是 {m.group(2)} 之一",
+    ),
+    (
+        re.compile(r"^Missing required key '([^']+)' in (.+?)\.?$"),
+        lambda m: f"{m.group(2)} 缺少必填字段 '{m.group(1)}'",
+    ),
+    (
+        re.compile(r"^\[Errno 2\] No such file or directory: '([^']+)'$"),
+        lambda m: f"找不到文件：{m.group(1)}",
+    ),
+    (
+        re.compile(r"^Memory configuration file '([^']+)' not found\.?$"),
+        lambda m: f"找不到内存配置文件：{m.group(1)}",
+    ),
+]
+
+
+def _localize_backend_error(msg: str) -> str:
+    """Translate English validation exceptions from ``serving.core`` into Chinese."""
+    text = msg.strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in ("'", '"'):
+        text = text[1:-1].strip()
+    if not text:
+        return "配置校验失败"
+    if _HAS_CJK_RE.search(text):
+        return text
+    if text in _BACKEND_EXACT_MESSAGES:
+        return _BACKEND_EXACT_MESSAGES[text]
+    for pattern, formatter in _BACKEND_REGEX_RULES:
+        match = pattern.match(text)
+        if match:
+            return formatter(match)
+    return f"配置校验失败：{text}"
 
 
 def _load_model_config(repo_root: Path, model_name: str) -> dict[str, Any] | None:
@@ -47,7 +402,7 @@ def _validate_fault_injection(
     base_path: str = "/ns3/fault_injection",
 ) -> None:
     if not isinstance(fault_cfg, dict):
-        errors.append({"path": base_path, "msg": "fault_injection must be an object"})
+        errors.append({"path": base_path, "msg": "fault_injection 必须是 JSON 对象"})
         return
     enabled = fault_cfg.get("enabled", True)
     if not enabled:
@@ -61,12 +416,12 @@ def _validate_fault_injection(
     if on_partition not in ("warn", "error"):
         errors.append({
             "path": f"{base_path}/on_partition",
-            "msg": f"on_partition must be 'warn' or 'error', got {on_partition!r}",
+            "msg": f"on_partition 必须是 'warn' 或 'error'，当前值为 {on_partition!r}",
         })
 
     rules = fault_cfg.get("faults", [])
     if not isinstance(rules, list):
-        errors.append({"path": f"{base_path}/faults", "msg": "faults must be a list"})
+        errors.append({"path": f"{base_path}/faults", "msg": "faults 必须是数组"})
         return
 
     # Build undirected edge set from ns3.links for existence & partition checks
@@ -90,7 +445,7 @@ def _validate_fault_injection(
     for idx, rule in enumerate(rules):
         rpath = f"{base_path}/faults/{idx}"
         if not isinstance(rule, dict):
-            errors.append({"path": rpath, "msg": "fault rule must be an object"})
+            errors.append({"path": rpath, "msg": "故障规则必须是 JSON 对象"})
             continue
         if rule.get("enabled") is False:
             continue
@@ -99,34 +454,34 @@ def _validate_fault_injection(
         effect = rule.get("effect")
         schedule = rule.get("schedule")
         if not isinstance(target, dict):
-            errors.append({"path": f"{rpath}/target", "msg": "target is required"})
+            errors.append({"path": f"{rpath}/target", "msg": "缺少 target（目标链路）配置"})
             continue
         if not isinstance(effect, dict):
-            errors.append({"path": f"{rpath}/effect", "msg": "effect is required"})
+            errors.append({"path": f"{rpath}/effect", "msg": "缺少 effect（故障效果）配置"})
             continue
         if not isinstance(schedule, dict):
-            errors.append({"path": f"{rpath}/schedule", "msg": "schedule is required"})
+            errors.append({"path": f"{rpath}/schedule", "msg": "缺少 schedule（触发计划）配置"})
             continue
 
         kind = effect.get("type")
         if kind not in _VALID_FAULT_EFFECTS:
             errors.append({
                 "path": f"{rpath}/effect/type",
-                "msg": f"effect.type must be one of {sorted(_VALID_FAULT_EFFECTS)}, got {kind!r}",
+                "msg": f"effect.type 必须是 {sorted(_VALID_FAULT_EFFECTS)} 之一，当前值为 {kind!r}",
             })
             continue
         direction = target.get("direction", "both")
         if direction not in ("both", "forward"):
             errors.append({
                 "path": f"{rpath}/target/direction",
-                "msg": f"direction must be 'both' or 'forward', got {direction!r}",
+                "msg": f"direction 必须是 'both' 或 'forward'，当前值为 {direction!r}",
             })
         if kind == "down":
             mode = effect.get("mode", "hard")
             if mode not in _VALID_DOWN_MODES:
                 errors.append({
                     "path": f"{rpath}/effect/mode",
-                    "msg": f"down effect mode must be 'hard' or 'blackhole', got {mode!r}",
+                    "msg": f"down 故障的 mode 必须是 'hard' 或 'blackhole'，当前值为 {mode!r}",
                 })
             elif mode == "hard" and direction == "forward":
                 errors.append({
@@ -175,7 +530,7 @@ def _validate_fault_injection(
             if configured_edges and (min(s, d), max(s, d)) not in configured_edges:
                 errors.append({
                     "path": f"{rpath}/target/link",
-                    "msg": f"目标链路 [{s}, {d}] 不在当前 ns3.links 拓扑中，请重新选链",
+                    "msg": f"目标链路 [{s}, {d}] 不在当前 ns3.links 拓扑中，请重新选择有效链路",
                 })
             edges.append((s, d))
             if direction == "both":
@@ -186,7 +541,7 @@ def _validate_fault_injection(
         if smode not in ("window", "periodic"):
             errors.append({
                 "path": f"{rpath}/schedule/mode",
-                "msg": f"schedule.mode must be 'window' or 'periodic', got {smode!r}",
+                "msg": f"schedule.mode 必须是 'window' 或 'periodic'，当前值为 {smode!r}",
             })
             continue
         if smode == "window":
@@ -205,7 +560,7 @@ def _validate_fault_injection(
                 if end_ns is None:
                     errors.append({
                         "path": f"{rpath}/schedule",
-                        "msg": "断链/黑洞故障未设置结束时间，会导致仿真超时失败或永久卡死",
+                        "msg": "断链/黑洞故障未设置结束时间，可能导致仿真超时失败或无限期阻塞",
                     })
                 elif rto_budget_ns > 0 and (end_ns - start_ns) > rto_budget_ns:
                     errors.append({
@@ -219,7 +574,7 @@ def _validate_fault_injection(
                 elif not rto_enabled:
                     errors.append({
                         "path": f"{base_path}/rto",
-                        "msg": "存在断链/黑洞故障但已关闭 RTO，仿真可能因无法重传而挂死",
+                        "msg": "存在断链/黑洞故障但已关闭 RTO，仿真可能因缺少重传机制而发生阻塞",
                     })
             axis = f"down:{effect.get('mode', 'hard')}" if kind == "down" else kind
             eff_end = end_ns if end_ns is not None else 10**18
@@ -373,19 +728,19 @@ def _structural_validate(
         cluster.pop("collective_links", None)
 
     if not isinstance(cluster, dict):
-        errors.append({"path": "/cluster", "msg": "cluster config must be a JSON object"})
+        errors.append({"path": "/cluster", "msg": "集群配置必须是 JSON 对象"})
         return errors, warnings, {}
 
     nodes = cluster.get("nodes")
     if not isinstance(nodes, list) or len(nodes) == 0:
-        errors.append({"path": "/nodes", "msg": "cluster must define at least one node"})
+        errors.append({"path": "/nodes", "msg": "集群至少需要定义 1 个节点（nodes）"})
         return errors, warnings, cluster
 
     num_nodes = cluster.get("num_nodes")
     if num_nodes is not None and num_nodes != len(nodes):
         errors.append({
             "path": "/num_nodes",
-            "msg": f"num_nodes ({num_nodes}) does not match len(nodes) ({len(nodes)})",
+            "msg": f"num_nodes ({num_nodes}) 与实际节点数 ({len(nodes)}) 不一致",
         })
 
     # Apply hardware defaults if available
@@ -400,23 +755,23 @@ def _structural_validate(
 
     for n_idx, node in enumerate(nodes):
         if not isinstance(node, dict):
-            errors.append({"path": f"/nodes/{n_idx}", "msg": "node must be an object"})
+            errors.append({"path": f"/nodes/{n_idx}", "msg": "节点配置必须是 JSON 对象"})
             continue
         instances = node.get("instances")
         if not isinstance(instances, list) or len(instances) == 0:
-            errors.append({"path": f"/nodes/{n_idx}/instances", "msg": "node must have at least one instance"})
+            errors.append({"path": f"/nodes/{n_idx}/instances", "msg": "节点至少需要包含 1 个实例（instances）"})
             continue
         for i_idx, inst in enumerate(instances):
             ipath = f"/nodes/{n_idx}/instances/{i_idx}"
             if not isinstance(inst, dict):
-                errors.append({"path": ipath, "msg": "instance must be an object"})
+                errors.append({"path": ipath, "msg": "实例配置必须是 JSON 对象"})
                 continue
             model_name = inst.get("model_name")
             if not model_name:
-                errors.append({"path": f"{ipath}/model_name", "msg": "model_name is required"})
+                errors.append({"path": f"{ipath}/model_name", "msg": "必须填写 model_name（模型名称）"})
             model_cfg = _load_model_config(repo_root, model_name) if model_name else None
             if model_name and model_cfg is None:
-                warnings.append(f"Model config configs/model/{model_name}.json not found")
+                warnings.append(f"未找到模型配置文件 configs/model/{model_name}.json")
 
             tp = inst.get("tp_size")
             pp = inst.get("pp_size", 1)
@@ -437,34 +792,34 @@ def _structural_validate(
             inst["num_npus"] = num_npus
 
             if tp < 1:
-                errors.append({"path": f"{ipath}/tp_size", "msg": f"tp_size must be >= 1, got {tp}"})
+                errors.append({"path": f"{ipath}/tp_size", "msg": f"tp_size 必须 >= 1，当前值为 {tp}"})
             if pp < 1:
-                errors.append({"path": f"{ipath}/pp_size", "msg": f"pp_size must be >= 1, got {pp}"})
+                errors.append({"path": f"{ipath}/pp_size", "msg": f"pp_size 必须 >= 1，当前值为 {pp}"})
             if num_npus != tp * pp:
                 errors.append({
                     "path": f"{ipath}/num_npus",
-                    "msg": f"num_npus ({num_npus}) != tp_size ({tp}) * pp_size ({pp})",
+                    "msg": f"num_npus ({num_npus}) 与 tp_size ({tp}) * pp_size ({pp}) 不相等",
                 })
             if ep is not None:
                 if ep < 1:
-                    errors.append({"path": f"{ipath}/ep_size", "msg": f"ep_size must be >= 1, got {ep}"})
+                    errors.append({"path": f"{ipath}/ep_size", "msg": f"ep_size 必须 >= 1，当前值为 {ep}"})
                 if dp_group is None and ep > tp:
                     errors.append({
                         "path": f"{ipath}/ep_size",
-                        "msg": f"ep_size ({ep}) > tp_size ({tp}) requires dp_group to be set",
+                        "msg": f"ep_size ({ep}) > tp_size ({tp}) 时必须设置 dp_group",
                     })
             if model_cfg:
                 n_layers = model_cfg.get("num_hidden_layers")
                 if n_layers is not None and pp > n_layers:
                     errors.append({
                         "path": f"{ipath}/pp_size",
-                        "msg": f"pp_size ({pp}) exceeds model num_hidden_layers ({n_layers})",
+                        "msg": f"pp_size ({pp}) 超过了模型层数 num_hidden_layers ({n_layers})",
                     })
                 n_exp = _num_experts(model_cfg)
                 if n_exp > 0 and ep is not None and ep > 0 and n_exp % ep != 0:
                     errors.append({
                         "path": f"{ipath}/ep_size",
-                        "msg": f"num_experts ({n_exp}) is not divisible by ep_size ({ep})",
+                        "msg": f"模型专家数 num_experts ({n_exp}) 不能被 ep_size ({ep}) 整除",
                     })
             total_npus += num_npus
 
@@ -477,24 +832,24 @@ def _structural_validate(
             if cc_mode not in _VALID_CC_MODES:
                 errors.append({
                     "path": "/ns3/config/CC_MODE",
-                    "msg": f"CC_MODE must be one of {sorted(_VALID_CC_MODES)}, got {cc_mode!r}",
+                    "msg": f"CC_MODE 必须是 {sorted(_VALID_CC_MODES)} 之一，当前值为 {cc_mode!r}",
                 })
         host_delay = ns3_block.get("host_dispatch_latency_ns", 0)
         if host_delay and host_delay > 0 and async_sched:
             warnings.append(
-                f"ns3.host_dispatch_latency_ns ({host_delay} ns) is set while async_scheduling is enabled; "
-                "disable --async-scheduling if you do not want both effects active"
+                f"已设置 ns3.host_dispatch_latency_ns ({host_delay} ns)，同时启用了异步调度（async_scheduling）；"
+                "若不希望两者叠加，请关闭 --async-scheduling"
             )
         if ns3_block.get("links") is None and cluster.get("link_bw") is None:
             warnings.append(
-                "ns3 default mesh uses link_bw inherited from hardware.yaml; "
-                "set link_bw or ns3.links explicitly for packet-level results"
+                "ns-3 默认全连接拓扑将继承 hardware.yaml 中的 link_bw；"
+                "建议显式设置 link_bw 或配置 ns3.links 以获得精确的包级仿真结果"
             )
 
     if cluster.get("collective_links") and backend != "analytical":
         errors.append({
             "path": "/collective_links",
-            "msg": "collective_links requires the analytical network backend",
+            "msg": "collective_links 仅支持在 analytical 网络后端下使用",
         })
 
     # Fault injection validation
@@ -508,7 +863,7 @@ def _structural_validate(
 
     if effective_fault is not None:
         if backend != "ns3" and effective_fault.get("enabled", True):
-            warnings.append("Fault injection is configured, but analytical backend ignores ns3.fault_injection")
+            warnings.append("已配置故障注入（ns3.fault_injection），但 analytical 网络后端会忽略该配置")
         ns3_links = ns3_block.get("links") if isinstance(ns3_block, dict) else None
         _validate_fault_injection(effective_fault, errors, warnings, ns3_links=ns3_links)
         if backend == "ns3":
@@ -525,7 +880,7 @@ def _structural_validate(
                 if ib_key in ns3_block["config"]:
                     errors.append({
                         "path": f"/ns3/config/{ib_key}",
-                        "msg": f"{ib_key} cannot be combined with ns3.fault_injection.rto",
+                        "msg": f"{ib_key} 不能与 ns3.fault_injection.rto 同时配置",
                     })
 
     # Workload check
@@ -535,10 +890,10 @@ def _structural_validate(
         try:
             ds_path.relative_to(repo_root.resolve())
         except ValueError:
-            errors.append({"path": "/workload/dataset", "msg": "dataset path must be inside the repository"})
+            errors.append({"path": "/workload/dataset", "msg": "数据集路径必须位于仓库目录内"})
         else:
             if not ds_path.is_file():
-                errors.append({"path": "/workload/dataset", "msg": f"dataset file not found: {dataset}"})
+                errors.append({"path": "/workload/dataset", "msg": f"找不到数据集文件：{dataset}"})
 
     return errors, warnings, cluster
 
@@ -704,12 +1059,11 @@ def validate_spec(spec: dict[str, Any], repo_root: Path) -> dict[str, Any]:
                     os.chdir(prev_cwd)
         except ModuleNotFoundError:
             warnings.append(
-                "Running outside the simulator container: structural checks passed, "
-                "but full ASTRA-Sim/ns-3 validation requires the simulator environment."
+                "当前未在仿真器完整环境中运行：基础结构校验已通过，但完整的 ASTRA-Sim/ns-3 校验需要仿真器依赖环境"
             )
         except Exception as exc:
             err_path = getattr(exc, "path", "/cluster")
-            errors.append({"path": str(err_path), "msg": str(exc)})
+            errors.append({"path": str(err_path), "msg": _localize_backend_error(str(exc))})
 
     return {
         "ok": len(errors) == 0,

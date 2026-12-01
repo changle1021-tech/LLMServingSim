@@ -5,6 +5,24 @@ from __future__ import annotations
 from typing import Any
 
 
+def _default_npu_mem_for_hardware(
+    hardware: str, fallback: dict[str, float | int]
+) -> dict[str, float | int]:
+    """Resolve default ``npu_mem`` from ``profiler/perf/<hardware>/hardware.yaml``."""
+    try:
+        from serving.core.hardware_defaults import load_hardware_yaml
+        from .meta import _extract_npu_mem_defaults
+
+        loaded = load_hardware_yaml(hardware)
+        if isinstance(loaded, dict):
+            extracted = _extract_npu_mem_defaults(loaded)
+            if extracted:
+                return extracted
+    except Exception:
+        pass
+    return dict(fallback)
+
+
 def build_default_16gpu_2node_spec() -> dict[str, Any]:
     """Return a complete, validated 16-GPU / 2-node RunSpec preset.
 
@@ -15,15 +33,16 @@ def build_default_16gpu_2node_spec() -> dict[str, Any]:
       - Inter-node: RDMA leaf-spine (leaves 18, 19; spines 20, 21) with 200 Gbps / 500 ns ``rdma``
     """
 
+    default_hw = "RTXPRO6000"
+    default_npu_mem = _default_npu_mem_for_hardware(
+        default_hw, {"mem_size": 95, "mem_bw": 1597.6, "mem_latency": 0}
+    )
+
     def _make_instance() -> dict[str, Any]:
         return {
             "model_name": "Qwen/Qwen3-30B-A3B-Instruct-2507",
-            "hardware": "RTXPRO6000",
-            "npu_mem": {
-                "mem_size": 96,
-                "mem_bw": 1597,
-                "mem_latency": 0,
-            },
+            "hardware": default_hw,
+            "npu_mem": dict(default_npu_mem),
             "num_npus": 8,
             "tp_size": 2,
             "pp_size": 4,
@@ -108,6 +127,7 @@ def build_default_16gpu_2node_spec() -> dict[str, Any]:
                 "CC_MODE": 1,
                 "HEADROOM_FACTOR": 3,
                 "ENABLE_NETWORK_MONITOR": 1,
+                "ENABLE_COMM_TRACE": 2,
             },
         },
         "nodes": [_make_node(), _make_node()],

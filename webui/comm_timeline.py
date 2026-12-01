@@ -75,7 +75,9 @@ def _load_topology_and_roles(
             manifest = {}
 
     # Build GPU ownership & parallelism metadata from cluster.json
-    node_groups: list[dict[str, Any]] = []
+    # Note: In ASTRA-Sim, each pd_type == "prefill" instance allocates 2 * num_npus
+    # logical host IDs (primary ranks + paired shadow KV-sender ranks).
+    raw_node_groups: list[dict[str, Any]] = []
     gpu_meta: dict[int, dict[str, Any]] = {}
     gpu_cursor = 0
     inst_global_idx = 0
@@ -86,6 +88,8 @@ def _load_topology_and_roles(
             pp = max(1, int(inst.get("pp_size") or 1))
             ep = max(1, int(inst.get("ep_size") or 1))
             cnt = max(1, int(inst.get("num_npus") or (tp * pp)))
+            pd_type = inst.get("pd_type")
+            primary_start = gpu_cursor
             for local_rank in range(cnt):
                 gid = gpu_cursor
                 gpu_cursor += 1
@@ -99,9 +103,29 @@ def _load_topology_and_roles(
                     "ep_size": ep,
                     "tp_rank": local_rank % tp,
                     "pp_rank": (local_rank // tp) % pp,
+                    "pd_type": pd_type,
+                    "is_shadow": False,
                 }
+            if pd_type == "prefill":
+                for local_rank in range(cnt):
+                    gid = gpu_cursor
+                    gpu_cursor += 1
+                    gpus.append(gid)
+                    gpu_meta[gid] = {
+                        "id": gid,
+                        "node_idx": ni,
+                        "instance_idx": inst_global_idx,
+                        "tp_size": tp,
+                        "pp_size": pp,
+                        "ep_size": ep,
+                        "tp_rank": local_rank % tp,
+                        "pp_rank": (local_rank // tp) % pp,
+                        "pd_type": "prefill_shadow",
+                        "is_shadow": True,
+                        "primary_gpu": primary_start + local_rank,
+                    }
             inst_global_idx += 1
-        node_groups.append({"node_idx": ni, "gpus": gpus})
+        raw_node_groups.append({"node_idx": ni, "gpus": gpus})
 
     # Switches & links: prefer network_manifest.json, fallback to topology.txt, then cluster.json
     switches: list[int] = []
@@ -151,9 +175,56 @@ def _load_topology_and_roles(
                 "link_class": str(lk.get("link_class") or ""),
             })
 
+    # Group GPUs into physical host boxes aligned with their NVSwitch domains so
+    # each NVSwitch sits cleanly under its own host with zero cross-box NVLink lines.
+    switch_set = set(switches)
+    gpu_to_nvsw: dict[int, int] = {}
+    for lk in links:
+        if lk.get("link_class") == "nvlink":
+            s, d = int(lk["src"]), int(lk["dst"])
+            if s not in switch_set and d in switch_set:
+                gpu_to_nvsw[s] = d
+            elif d not in switch_set and s in switch_set:
+                gpu_to_nvsw[d] = s
+
+    node_groups: list[dict[str, Any]] = []
+    host_idx = 0
+    for grp in raw_node_groups:
+        ni = grp["node_idx"]
+        gpus = grp["gpus"]
+        by_nvsw: dict[int, list[int]] = {}
+        ungrouped: list[int] = []
+        for g in gpus:
+            sw = gpu_to_nvsw.get(g)
+            if sw is not None:
+                by_nvsw.setdefault(sw, []).append(g)
+            else:
+                ungrouped.append(g)
+        if len(by_nvsw) > 1:
+            for sw in sorted(by_nvsw.keys()):
+                node_groups.append({
+                    "node_idx": host_idx,
+                    "label": f"主机 {host_idx}（逻辑节点 {ni}）",
+                    "gpus": by_nvsw[sw],
+                })
+                host_idx += 1
+            if ungrouped:
+                node_groups.append({
+                    "node_idx": host_idx,
+                    "label": f"主机 {host_idx}（逻辑节点 {ni}）",
+                    "gpus": ungrouped,
+                })
+                host_idx += 1
+        else:
+            node_groups.append({
+                "node_idx": ni,
+                "label": f"节点 {ni}",
+                "gpus": gpus,
+            })
+            host_idx += 1
+
     # If cluster.json had no nodes, infer GPUs from manifest npu_endpoints or non-switch endpoints
     if gpu_cursor == 0:
-        switch_set = set(switches)
         n_npus = int(manifest.get("npu_endpoints") or 0)
         if n_npus == 0:
             endpoints = sorted({

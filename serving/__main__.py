@@ -1444,7 +1444,7 @@ def main():
 
     # check all scheduled requests in astra-sim are well done
     controller.check_end(p)
-    backend_exit = p.wait(timeout=30)
+    backend_exit = p.wait(timeout=150)
     if backend_exit != 0:
         raise RuntimeError(f'ASTRA-Sim exited with status {backend_exit}')
 

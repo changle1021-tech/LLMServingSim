@@ -20,10 +20,18 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from .comm_timeline import build_comm_timeline
+from .comm_trace import (
+    get_collective_detail,
+    get_collective_frames,
+    get_comm_trace_overview,
+    get_flow_rate_series,
+    get_snapshot_at,
+    list_collectives,
+)
 from .command import format_command_preview
 from .defaults import build_default_16gpu_2node_spec
 from .meta import (
@@ -32,6 +40,16 @@ from .meta import (
     list_hardware,
     list_models,
     list_workloads,
+)
+from .profiler_manager import (
+    ProfilerJobManager,
+    build_profiler_command,
+    build_profiler_inventory,
+    export_perf_bundle,
+    import_perf_archive,
+    load_ssh_targets,
+    probe_ssh_target,
+    save_ssh_targets,
 )
 from .results import (
     disk_usage_bytes,
@@ -59,18 +77,21 @@ def create_app(
     saved_dir.mkdir(parents=True, exist_ok=True)
 
     manager = RunManager(repo_root=root, runs_root=rroot, max_concurrent=max_concurrent)
+    profiler_manager = ProfilerJobManager(repo_root=root, runs_root=rroot, max_concurrent=1)
 
     @asynccontextmanager
     async def _lifespan(_app: FastAPI):
         try:
             yield
         finally:
+            profiler_manager.shutdown()
             manager.shutdown()
 
     app = FastAPI(title="LLMServingSim WebUI", version="0.1.0", lifespan=_lifespan)
     app.state.repo_root = root
     app.state.runs_root = rroot
     app.state.manager = manager
+    app.state.profiler_manager = profiler_manager
 
     async def _read_json_body(request: Request) -> dict[str, Any]:
         raw = await request.body()
@@ -85,6 +106,13 @@ def create_app(
         return data
 
     # --- Static SPA ---
+    @app.middleware("http")
+    async def _no_cache_static(request: Request, call_next):
+        response = await call_next(request)
+        if request.url.path == "/" or request.url.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-cache"
+        return response
+
     if static_dir.is_dir():
         app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
 
@@ -230,7 +258,7 @@ def create_app(
         spec = await _read_json_body(request)
         check = validate_spec(spec, root)
         if not check["ok"]:
-            return JSONResponse(status_code=422, content={"detail": "Validation failed", **check})
+            return JSONResponse(status_code=422, content={"detail": "配置校验未通过", **check})
         rec = manager.submit(spec)
         return {"run_id": rec.run_id, "status": rec.status, "record": rec.to_dict()}
 
@@ -320,6 +348,131 @@ def create_app(
         ns3_dir = root / "astra-sim" / "inputs" / "runs" / run_id / "ns3"
         return build_comm_timeline(rdir, ns3_dir, bins=bins, start_ns=start_ns, end_ns=end_ns)
 
+    @app.get("/api/runs/{run_id}/comm-trace/overview")
+    def api_run_comm_trace_overview(run_id: str) -> dict[str, Any]:
+        try:
+            rdir = manager.run_dir(run_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not rdir.is_dir():
+            raise HTTPException(status_code=404, detail="Run not found")
+        ns3_dir = root / "astra-sim" / "inputs" / "runs" / run_id / "ns3"
+        return get_comm_trace_overview(rdir, ns3_dir)
+
+    @app.get("/api/runs/{run_id}/comm-trace/collectives")
+    def api_run_comm_trace_collectives(
+        run_id: str,
+        iteration: int | None = Query(default=None),
+        domain: str | None = Query(default=None),
+        comm_type: str | None = Query(default=None),
+        fault_only: bool = Query(default=False),
+        q: str | None = Query(default=None),
+        start_ns: int | None = Query(default=None),
+        end_ns: int | None = Query(default=None),
+        sort_by: str = Query(default="time"),
+        limit: int = Query(default=100, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
+    ) -> dict[str, Any]:
+        try:
+            rdir = manager.run_dir(run_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not rdir.is_dir():
+            raise HTTPException(status_code=404, detail="Run not found")
+        ns3_dir = root / "astra-sim" / "inputs" / "runs" / run_id / "ns3"
+        return list_collectives(
+            rdir,
+            ns3_dir,
+            iteration=iteration,
+            domain=domain,
+            comm_type=comm_type,
+            fault_only=fault_only,
+            query=q,
+            start_ns=start_ns,
+            end_ns=end_ns,
+            sort_by=sort_by,
+            limit=limit,
+            offset=offset,
+        )
+
+    @app.get("/api/runs/{run_id}/comm-trace/frames")
+    def api_run_comm_trace_frames(
+        run_id: str,
+        iteration: int | None = Query(default=None),
+        domain: str | None = Query(default=None),
+        comm_type: str | None = Query(default=None),
+        fault_only: bool = Query(default=False),
+        q: str | None = Query(default=None),
+        limit: int = Query(default=400, ge=1, le=600),
+        offset: int = Query(default=0, ge=0),
+        whole_iteration: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        try:
+            rdir = manager.run_dir(run_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not rdir.is_dir():
+            raise HTTPException(status_code=404, detail="Run not found")
+        ns3_dir = root / "astra-sim" / "inputs" / "runs" / run_id / "ns3"
+        return get_collective_frames(
+            rdir,
+            ns3_dir,
+            iteration=iteration,
+            domain=domain,
+            comm_type=comm_type,
+            fault_only=fault_only,
+            query=q,
+            limit=limit,
+            offset=offset,
+            whole_iteration=whole_iteration,
+        )
+
+    @app.get("/api/runs/{run_id}/comm-trace/at")
+    def api_run_comm_trace_at(
+        run_id: str,
+        t_ns: int = Query(...),
+    ) -> dict[str, Any]:
+        try:
+            rdir = manager.run_dir(run_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not rdir.is_dir():
+            raise HTTPException(status_code=404, detail="Run not found")
+        ns3_dir = root / "astra-sim" / "inputs" / "runs" / run_id / "ns3"
+        return get_snapshot_at(rdir, ns3_dir, t_ns)
+
+    @app.get("/api/runs/{run_id}/comm-trace/collectives/{coll_id}")
+    def api_run_comm_trace_collective_detail(
+        run_id: str, coll_id: int, snapshot_id: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        try:
+            rdir = manager.run_dir(run_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not rdir.is_dir():
+            raise HTTPException(status_code=404, detail="Run not found")
+        ns3_dir = root / "astra-sim" / "inputs" / "runs" / run_id / "ns3"
+        return get_collective_detail(rdir, ns3_dir, coll_id, snapshot_id=snapshot_id)
+
+    @app.get("/api/runs/{run_id}/comm-trace/flow-rate")
+    def api_run_comm_trace_flow_rate(
+        run_id: str,
+        src: int = Query(...),
+        dst: int = Query(...),
+        sport: int = Query(...),
+        start_ns: int = Query(...),
+        end_ns: int = Query(...),
+    ) -> dict[str, Any]:
+        try:
+            rdir = manager.run_dir(run_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not rdir.is_dir():
+            raise HTTPException(status_code=404, detail="Run not found")
+        ns3_dir = root / "astra-sim" / "inputs" / "runs" / run_id / "ns3"
+        pts = get_flow_rate_series(ns3_dir, src=src, dst=dst, sport=sport, start_ns=start_ns, end_ns=end_ns)
+        return {"src": src, "dst": dst, "sport": sport, "points": pts}
+
     @app.get("/api/runs/{run_id}/files")
     def api_list_run_files(run_id: str) -> list[dict[str, Any]]:
         try:
@@ -373,5 +526,142 @@ def create_app(
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
+
+    # --- Profiler Inventory, Acquisition Jobs & Archive Import/Export ---
+    @app.get("/api/profiler/inventory")
+    def api_profiler_inventory() -> dict[str, Any]:
+        return build_profiler_inventory(root)
+
+    @app.post("/api/profiler/command")
+    async def api_profiler_command(request: Request) -> dict[str, Any]:
+        spec = await _read_json_body(request)
+        return build_profiler_command(spec, root)
+
+    @app.post("/api/profiler/ssh-probe")
+    async def api_profiler_ssh_probe(request: Request) -> dict[str, Any]:
+        body = await _read_json_body(request)
+        return probe_ssh_target(
+            str(body.get("ssh_target") or ""),
+            port=int(body.get("ssh_port") or 22),
+            remote_repo=str(body.get("remote_repo") or ""),
+            ssh_key=str(body.get("ssh_key") or ""),
+            ssh_password=str(body.get("ssh_password") or ""),
+        )
+
+    @app.get("/api/profiler/ssh-targets")
+    def api_get_ssh_targets() -> list[dict[str, Any]]:
+        return load_ssh_targets(rroot)
+
+    @app.post("/api/profiler/ssh-targets")
+    async def api_save_ssh_targets(request: Request) -> list[dict[str, Any]]:
+        body = await _read_json_body(request)
+        targets = body.get("targets")
+        if not isinstance(targets, list):
+            raise HTTPException(status_code=400, detail="targets 必须是数组")
+        return save_ssh_targets(rroot, targets)
+
+    @app.get("/api/profiler/jobs")
+    def api_list_profiler_jobs() -> list[dict[str, Any]]:
+        return profiler_manager.list_jobs()
+
+    @app.post("/api/profiler/jobs")
+    async def api_create_profiler_job(request: Request) -> dict[str, Any]:
+        spec = await _read_json_body(request)
+        try:
+            rec = profiler_manager.submit(spec)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {"job_id": rec.job_id, "status": rec.status, "record": rec.to_dict()}
+
+    @app.post("/api/profiler/jobs/{job_id}/cancel")
+    def api_cancel_profiler_job(job_id: str) -> dict[str, Any]:
+        rec = profiler_manager.cancel(job_id)
+        if rec is None:
+            raise HTTPException(status_code=404, detail="未找到该采集任务")
+        return rec.to_dict()
+
+    @app.post("/api/profiler/jobs/{job_id}/retry")
+    def api_retry_profiler_job(job_id: str) -> dict[str, Any]:
+        try:
+            jdir = profiler_manager.job_dir(job_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        spec_file = jdir / "spec.json"
+        if not spec_file.is_file():
+            raise HTTPException(status_code=404, detail="找不到原任务配置文件")
+        spec = json.loads(spec_file.read_text(encoding="utf-8"))
+        try:
+            rec = profiler_manager.submit(spec)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {"job_id": rec.job_id, "status": rec.status, "record": rec.to_dict()}
+
+    @app.delete("/api/profiler/jobs/{job_id}")
+    def api_delete_profiler_job(job_id: str) -> dict[str, Any]:
+        ok = profiler_manager.delete(job_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="未找到该采集任务")
+        return {"ok": True, "job_id": job_id}
+
+    @app.get("/api/profiler/jobs/{job_id}/stream")
+    def api_stream_profiler_log(
+        job_id: str,
+        request: Request,
+    ) -> StreamingResponse:
+        try:
+            jdir = profiler_manager.job_dir(job_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not jdir.is_dir():
+            raise HTTPException(status_code=404, detail="未找到该采集任务")
+        last_id = request.headers.get("last-event-id") or request.query_params.get("offset") or "0"
+        try:
+            start_offset = int(last_id)
+        except ValueError:
+            start_offset = 0
+
+        def _event_gen():
+            for next_offset, text in profiler_manager.stream_log(job_id, start_offset=start_offset):
+                payload = json.dumps({"offset": next_offset, "text": text})
+                yield f"id: {next_offset}\ndata: {payload}\n\n"
+            yield "event: done\ndata: {}\n\n"
+
+        return StreamingResponse(
+            _event_gen(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    @app.get("/api/profiler/export")
+    def api_export_perf(
+        hardware: str = Query(...),
+        model: str | None = Query(default=None),
+    ) -> Response:
+        try:
+            data, fname = export_perf_bundle(root, hardware, model=model)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return Response(
+            content=data,
+            media_type="application/gzip",
+            headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+        )
+
+    @app.post("/api/profiler/import")
+    async def api_import_perf(
+        request: Request,
+        filename: str = Query(default="perf_bundle.tar.gz"),
+    ) -> dict[str, Any]:
+        raw = await request.body()
+        if len(raw) > 256 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="上传文件超过 256 MiB 限制")
+        try:
+            return import_perf_archive(root, filename, raw)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"解压失败：{exc}") from exc
 
     return app

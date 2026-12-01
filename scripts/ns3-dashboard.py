@@ -1930,7 +1930,7 @@ DASHBOARD_HTML = r'''<!doctype html>
 <article class="panel wide"><div class="panel-head"><h3>QP 配置发送速率</h3><span class="badge">Gbps</span></div><div class="panel-controls"><label>显示 <select id="qpAggMode"><option value="pair" selected>逐 GPU 对（按链路分组）</option><option value="type">按链路类型汇总</option></select></label><label>统计 <select id="qpStatistic"><option value="peak">分窗内峰值</option><option value="end">窗口末状态</option></select></label></div><div class="chart" id="qpRate"></div></article>
 <article class="panel wide"><div class="panel-head"><h3>活动 QP 数量</h3></div><div class="chart" id="qpActive"></div></article>
 </div></section>
-<section class="section" id="flows" hidden><div class="section-head"><div class="section-title"><span class="section-num">03</span><h2>通信流与 FCT</h2></div></div><div class="grid">
+<section class="section" id="flows" hidden><div class="section-head"><div class="section-title"><span class="section-num">03</span><h2>通信流与 FCT</h2></div><span class="muted" id="flowSampleNote"></span></div><div class="grid">
 <article class="panel"><div class="panel-head"><h3>GPU 间通信矩阵</h3></div><div class="panel-controls"><label>指标 <select id="matrixMetric"><option value="bytes">消息数据量（GB）</option><option value="count">完成流数量</option></select></label></div><div class="chart" id="pairMatrix"></div></article>
 <article class="panel"><div class="panel-head"><h3>GPU 间通信随时间演化</h3></div><div class="panel-controls"><button id="playFrames" aria-pressed="false">▶ 播放</button><label>帧宽（ms） <input id="frameMs" type="number" min="0.001" step="any" placeholder="自动"></label><input id="frameSlider" type="range" min="0" value="0" aria-label="通信矩阵时间帧"><span id="frameLabel" class="muted"></span></div><div class="chart" id="pairFrames"></div></article>
 <article class="panel"><div class="panel-head"><h3>流完成时间（FCT）累积分布</h3></div><div class="chart" id="fctCdf"></div></article>
@@ -1978,12 +1978,26 @@ DASHBOARD_HTML = r'''<!doctype html>
 </div></section>
 <section class="section" id="sources" hidden><div class="section-head"><div class="section-title"><span class="section-num">07</span><h2>数据来源与统计口径</h2></div></div><div class="grid"><article class="panel"><div class="panel-head"><h3>输入文件</h3></div><div class="table-wrap" id="sourceTable"></div></article><article class="panel"><div class="panel-head"><h3>解析状态与口径</h3></div><div class="notes" id="notes"></div></article></div></section>
 </main></div>
-<script id="dashboardData" type="application/json">__DATA__</script><script>__ECHARTS__</script><script>__DAGRE__</script>
+<script id="dashboardData" type="application/json">__DATA__</script>
+<script id="flowDetailsData" type="application/json">__FLOW_DETAILS__</script>
+<script id="servingData" type="application/json">__SERVING_DATA__</script>
+<script id="portsData" type="application/json">__PORTS_DATA__</script>
+<script id="packetsData" type="application/json">__PACKETS_DATA__</script>
+<script>__ECHARTS__</script><script>__DAGRE__</script>
 <script>
 'use strict';
 const SOURCE_JSON=document.getElementById('dashboardData').textContent, RAW=JSON.parse(SOURCE_JSON), D={...RAW,meta:{...RAW.meta}}, C=D.config, M=D.meta;
 const $=id=>document.getElementById(id), PAL=['#73bf69','#5794f2','#ff9830','#b877d9','#56d0df','#f2495c','#f2cc0c'];
 const T={};
+const pageData=new Map();
+function readPageData(id){
+ if(!pageData.has(id)){
+  const element=$(id);
+  pageData.set(id,JSON.parse(element.textContent));
+  element.remove();
+ }
+ return pageData.get(id);
+}
 function loadTheme(){
  const css=getComputedStyle(document.documentElement),v=name=>css.getPropertyValue('--'+name).trim();
  Object.assign(T,{panel:v('panel'),muted:v('muted'),text:v('c-text'),tipBg:v('c-tip-bg'),tipBorder:v('c-tip-border'),tipText:v('c-tip-text'),legend:v('c-legend'),slider:v('c-slider'),axisText:v('c-axis-text'),axisLine:v('c-axis-line'),split:v('c-split'),catText:v('c-cat-text'),heat:v('c-heat').split(',').map(c=>c.trim()),emphasis:v('c-emphasis'),pieLabel:v('c-pie-label'),diag:v('c-diag'),labelBg:v('c-label-bg'),edge:v('c-edge'),nodeLabel:v('c-node-label')});
@@ -2124,7 +2138,7 @@ function availableWindowFactors(){
 }
 function getViewWorker(){
  if(viewWorker)return viewWorker;
- const code=coarsenReport.toString()+`\nlet finest;self.onmessage=({data})=>{try{if(data.sourceJson){const report=JSON.parse(data.sourceJson);finest={meta:report.meta,ports:{ports:report.ports.ports},flows:{groups:report.flows.groups},qps:{pairs:report.qps.pairs},trace:{queues:report.trace.queues,events:report.trace.events,duration_ns:report.trace.duration_ns}};}self.postMessage({id:data.id,result:coarsenReport(finest,data.factor)});}catch(error){self.postMessage({id:data.id,error:error.message});}};`;
+  const code=coarsenReport.toString()+`\nlet finest;self.onmessage=({data})=>{try{if(data.sourceJson){const report=JSON.parse(data.sourceJson);finest={meta:report.meta,ports:{ports:report.ports.ports},flows:{groups:report.flows.groups}};}self.postMessage({id:data.id,result:coarsenReport(finest,data.factor)});}catch(error){self.postMessage({id:data.id,error:error.message});}};`;
  const url=URL.createObjectURL(new Blob([code],{type:'text/javascript'}));
  const worker=new Worker(url);URL.revokeObjectURL(url);
  worker.initialized=false;
@@ -2141,7 +2155,7 @@ function getViewWorker(){
 }
 async function viewForFactor(factor){
  if(!Number.isSafeInteger(factor)||factor<1||factor>RAW.meta.bins)throw new Error('请输入有效的窗口时长');
- if(factor===1)return coarsenReport(RAW,1);
+  if(factor===1)return {ports:RAW.ports,flows:RAW.flows};
  if(viewCache.has(factor)){
   const cached=viewCache.get(factor);viewCache.delete(factor);viewCache.set(factor,cached);return cached;
  }
@@ -2158,7 +2172,7 @@ async function viewForFactor(factor){
  return result;
 }
 function activateView(factor,view){
- for(const key of ['ports','flows','qps','trace'])D[key]={...RAW[key],...view[key]};
+  for(const key of ['ports','flows'])D[key]={...RAW[key],...view[key]};
  activeWindowFactor=factor;binNs=sourceBinNs*factor;binMs=binNs/1e6;
  M.bin_ns=binNs;M.window_ms=binMs;M.bins=Math.max(1,Math.ceil(configNs/binNs));
  M.base_window_ms=sourceBinNs/1e6;
@@ -2416,7 +2430,7 @@ function renderLinkClassSummary(ports,flowGroups){
  });
  table('switchSummary',['交换机','交换机类型','链路类型','连接端口数','单口带宽','转发 TX 总量','接收 RX 总量'],swRows);
 }
-function renderPorts(){
+ function renderPorts(){
  const ports=selectedPorts().sort(comparePorts),shown=ports,activeBins=Array.from({length:state.hi-state.lo+1},(_,i)=>i+state.lo);
  const dirIdx=state.direction==='tx'?1:2,busyIdx=state.direction==='tx'?6:7;
  const groups=new Map();
@@ -2424,12 +2438,19 @@ function renderPorts(){
  const orderedGroups=[...groups].sort((a,b)=>linkClassOrder(a[0])-linkClassOrder(b[0])||a[0].localeCompare(b[0]));
  const buckets=aggregatePortBuckets(ports);
  const heatAgg=state.port==='all'&&($('portHeatMode')?.value||'port')==='type';
- if(heatAgg){
+  if(activeSection==='overview'&&heatAgg){
   drawPortHeat(buckets.map(bk=>{const values=new Map();for(const[b,v]of bk.bins)if(v[1]>0&&v[2]!==null)values.set(b,v[2]/v[1]*100);return{key:'bucket:'+bk.key,label:`${bk.label} (${bk.ports.length} 端口)`,group:'',values};}),activeBins);
- }else{
+  }else if(activeSection==='overview'){
   drawPortHeat(shown.map(p=>{const bk=portBucket(p),values=new Map();for(const r of p.points){const c=cellBusy(r);if(inBin(r[0])&&c!==null)values.set(r[0],c);}return{key:portKey(p),label:portName(p),group:bk.label,values};}),activeBins);
  }
- const portAgg=state.port==='all'&&($('portAggMode')?.value||'port')==='type',aggStat=$('portAggStat')?.value||'sum';
+  if(activeSection==='overview'){
+   line('groupRate',orderedGroups.map(([g,values])=>({name:groupName(g),itemStyle:{color:linkClassColor(g)},lineStyle:{color:linkClassColor(g)},data:activeBins.map(b=>{const v=values.get(b);return[btime(b),v&&v[3]>0&&v[4]>0?v[0]*8/(v[3]/v[4]):null];})})),'聚合吞吐 Gbps',{unit:'Gbps'});
+   line('groupBwUtil',orderedGroups.map(([g,values])=>({name:groupName(g),itemStyle:{color:linkClassColor(g)},lineStyle:{color:linkClassColor(g)},data:activeBins.map(b=>{const v=values.get(b);return[btime(b),v&&v[5]>0?v[0]*8e9/v[5]*100:null];})})),'平均带宽利用率 %',{unit:'%'});
+   const groupedUtil=orderedGroups.map(([g,values])=>({name:groupName(g),itemStyle:{color:linkClassColor(g)},lineStyle:{color:linkClassColor(g)},data:activeBins.map(b=>{const v=values.get(b);return[btime(b),v&&v[1]>0&&v[2]!==null?v[2]/v[1]*100:null];})}));if(groupedUtil.some(s=>s.data.some(r=>r[1]!==null)))line('groupUtil',groupedUtil,'占用时间占比 %');else empty('groupUtil','活跃流占用暂不可用','需要完整且可匹配的 mix.tr 与 fct.txt');
+   pie('trafficSplit',orderedGroups.map(([g,values])=>({name:groupName(g),itemStyle:{color:linkClassColor(g)},value:sum([...values.values()],v=>v[0])/1e9})),'GB');
+   return ports;
+  }
+  const portAgg=state.port==='all'&&($('portAggMode')?.value||'port')==='type',aggStat=$('portAggStat')?.value||'sum';
  if($('portAggStatLabel'))$('portAggStatLabel').hidden=!portAgg;
  if($('portRateBadge'))$('portRateBadge').textContent=portAgg?(aggStat==='sum'?'Gbps · 类型合计':'Gbps · 单口均值'):'Gbps · 逐端口';
  if($('portCumBadge'))$('portCumBadge').textContent=portAgg?(aggStat==='sum'?'GB · 类型合计':'GB · 单口均值'):'GB · 逐端口';
@@ -2437,13 +2458,9 @@ function renderPorts(){
  line('portRate',rates,portAgg?(aggStat==='sum'?'类型合计 Gbps':'单口均值 Gbps'):'Gbps',{unit:'Gbps'});
  const utilSeries=portAgg?buckets.map(bk=>({name:`${bk.label} (${bk.ports.length} 端口)`,itemStyle:{color:bk.color},lineStyle:{color:bk.color},data:activeBins.map(b=>{const v=bk.bins.get(b);return[btime(b),v&&v[1]>0&&v[2]!==null?v[2]/v[1]*100:null];})})):shown.map(p=>{const bk=portBucket(p),points=new Map(p.points.map(r=>[r[0],r]));return{name:portName(p),legendGroup:bk.label,data:activeBins.map(b=>[btime(b),cellBusy(points.get(b))])};});
  if(utilSeries.some(s=>s.data.some(r=>r[1]!==null)))line('portUtil',utilSeries,'占用时间占比 %');else empty('portUtil','活跃流占用暂不可用','需要完整且可匹配的 mix.tr 与 fct.txt');
- line('groupRate',orderedGroups.map(([g,values])=>({name:groupName(g),itemStyle:{color:linkClassColor(g)},lineStyle:{color:linkClassColor(g)},data:activeBins.map(b=>{const v=values.get(b);return[btime(b),v&&v[3]>0&&v[4]>0?v[0]*8/(v[3]/v[4]):null];})})),'聚合吞吐 Gbps',{unit:'Gbps'});
- line('groupBwUtil',orderedGroups.map(([g,values])=>({name:groupName(g),itemStyle:{color:linkClassColor(g)},lineStyle:{color:linkClassColor(g)},data:activeBins.map(b=>{const v=values.get(b);return[btime(b),v&&v[5]>0?v[0]*8e9/v[5]*100:null];})})),'平均带宽利用率 %',{unit:'%'});
- const groupedUtil=orderedGroups.map(([g,values])=>({name:groupName(g),itemStyle:{color:linkClassColor(g)},lineStyle:{color:linkClassColor(g)},data:activeBins.map(b=>{const v=values.get(b);return[btime(b),v&&v[1]>0&&v[2]!==null?v[2]/v[1]*100:null];})}));if(groupedUtil.some(s=>s.data.some(r=>r[1]!==null)))line('groupUtil',groupedUtil,'占用时间占比 %');else empty('groupUtil','活跃流占用暂不可用','需要完整且可匹配的 mix.tr 与 fct.txt');
  line('groupCum',orderedGroups.map(([g,values])=>{let run=0;return{name:groupName(g),itemStyle:{color:linkClassColor(g)},lineStyle:{color:linkClassColor(g)},data:activeBins.map(b=>[btime(b),(run+=(values.get(b)?.[0]||0))/1e9])};}),'累计字节量 GB');
  const cumSeries=portAgg?buckets.map(bk=>{let run=0;const div=aggStat==='avg'?bk.ports.length:1;return{name:`${bk.label} (${bk.ports.length} 端口)`,itemStyle:{color:bk.color},lineStyle:{color:bk.color},data:activeBins.map(b=>[btime(b),(run+=(bk.bins.get(b)?.[0]||0))/div/1e9])};}):shown.map(p=>{let run=0;const bk=portBucket(p),map=new Map(p.points.map(r=>[r[0],r[dirIdx]]));return{name:portName(p),legendGroup:bk.label,data:activeBins.map(b=>[btime(b),(run+=map.get(b)||0)/1e9])};});
  line('portCum',cumSeries,portAgg?(aggStat==='sum'?'类型合计 GB':'单口均值 GB'):'累计字节量 GB',{unit:'GB'});
- pie('trafficSplit',orderedGroups.map(([g,values])=>({name:groupName(g),itemStyle:{color:linkClassColor(g)},value:sum([...values.values()],v=>v[0])/1e9})),'GB');
  const pairs=D.qps.pairs.filter(p=>(state.src==='all'||p.src===+state.src)&&(state.dst==='all'||p.dst===+state.dst)&&(state.linkClass==='all'||pairLinkClass(p.src,p.dst)===state.linkClass)).sort((a,b)=>linkClassOrder(pairLinkClass(a.src,a.dst))-linkClassOrder(pairLinkClass(b.src,b.dst))||a.src-b.src||a.dst-b.dst);
  const stat=$('qpStatistic').value,rIdx=stat==='peak'?3:1,aIdx=stat==='peak'?4:2,qpAgg=state.src==='all'&&state.dst==='all'&&($('qpAggMode')?.value||'pair')==='type';
  if(qpAgg){
@@ -2545,7 +2562,7 @@ function renderFlows(){const groups=D.flows.groups.filter(inFlow),selection=flow
  scatter('fctScatter',selection,'fct','独立运行基准 μs','实际 FCT μs',true,true,true);
  scatter('slowTime',selection,'time','开始时间 ms','慢化比',false,true);
  scatter('slowSize',selection,'size','消息大小 B','慢化比',true,true);
- renderSizeDistributions(groups);renderFlowTable();return groups;}
+  renderSizeDistributions(groups);renderFlowTable();return groups;}
 function bound(id){const raw=$(id).value.trim();if(raw==='')return null;const value=Number(raw);return Number.isFinite(value)?value:null;}
 let flowRowsCache=null;
 function flowRows(){const f={src:bound('flowSrcFilter'),dst:bound('flowDstFilter'),sport:bound('flowSport'),dport:bound('flowDport'),smin:bound('flowSizeMin'),smax:bound('flowSizeMax'),fmin:bound('flowFctMin'),fmax:bound('flowFctMax'),tmin:bound('flowStartMin'),tmax:bound('flowStartMax'),slowmin:bound('flowSlowMin'),slowmax:bound('flowSlowMax')};const source=flowSample(),key=JSON.stringify(f);if(flowRowsCache?.source===source&&flowRowsCache.key===key)return flowRowsCache.rows;const rows=Object.values(f).every(value=>value===null)?source:source.filter(r=>{const slowActive=f.slowmin!==null||f.slowmax!==null,ratio=r[7]>0?r[6]/r[7]:null;return(f.src===null||r[0]===f.src)&&(f.dst===null||r[1]===f.dst)&&(f.sport===null||r[2]===f.sport)&&(f.dport===null||r[3]===f.dport)&&(f.smin===null||r[4]>=f.smin)&&(f.smax===null||r[4]<=f.smax)&&(f.fmin===null||r[6]/1e3>=f.fmin)&&(f.fmax===null||r[6]/1e3<=f.fmax)&&(f.tmin===null||r[5]/1e6>=f.tmin)&&(f.tmax===null||r[5]/1e6<=f.tmax)&&(!slowActive||(ratio!==null&&(f.slowmin===null||ratio>=f.slowmin)&&(f.slowmax===null||ratio<=f.slowmax)));});flowRowsCache={source,key,rows};return rows;}
@@ -2815,9 +2832,48 @@ function renderTopologyAt(id,portsId){
  chart(id,option);const rec=storedCharts.get(id);rec.id=id;rec.topologyEdges=edges;rec.topologyPositions=positions;rec.topologySwitches=switches;rec.afterPaint=()=>topologyPortLabels(rec);
  rec.onGraphRoam=()=>{if(rec.portLabelFrame)return;rec.portLabelFrame=requestAnimationFrame(()=>{rec.portLabelFrame=null;topologyPortLabels(rec);});};
 }
-function renderTopology(){renderTopologyAt('topology','topologyPorts');renderTopologyAt('topologyConfig','topologyConfigPorts');}
-function showSection(id,updateHash=true){
- const sections=[...document.querySelectorAll('main .section')],valid=sections.some(section=>section.id===id);id=valid?id:'overview';activeSection=id;
+function renderTopology(){
+ if(activeSection==='overview')renderTopologyAt('topology','topologyPorts');
+ if(activeSection==='configuration')renderTopologyAt('topologyConfig','topologyConfigPorts');
+}
+function renderSection(){
+ switch(activeSection){
+  case 'overview': {
+   const ports=renderPorts(),groups=D.flows.groups.filter(inFlow);
+   showKpis(groups,ports);
+   renderLinkClassSummary(ports,groups);
+   renderTopology();
+   break;
+  }
+  case 'ports': {
+   const qps=readPageData('portsData');
+   D.qps=coarsenReport({meta:RAW.meta,qps},activeWindowFactor).qps;
+   renderPorts();
+   break;
+  }
+  case 'flows':
+   D.flows.sample=readPageData('flowDetailsData');
+   $('flowSampleNote').textContent=D.flows.sampled
+    ? `散点与明细：${num(D.flows.sample.length,0)} 条样本 / ${num(D.flows.count,0)} 条原始记录`
+    : '';
+   renderFlows();
+   break;
+  case 'serving':
+   Object.assign(D,readPageData('servingData'));
+   renderServing();
+   break;
+  case 'packets': {
+   const trace=readPageData('packetsData');
+   D.trace=coarsenReport({meta:RAW.meta,trace},activeWindowFactor).trace;
+   renderTrace();
+   break;
+  }
+  case 'configuration': renderConfigs(); break;
+  case 'sources': renderSources(); break;
+ }
+}
+function showSection(id,updateHash=true,render=true){
+  const sections=[...document.querySelectorAll('main .section')],valid=sections.some(section=>section.id===id);id=valid?id:'overview';activeSection=id;
  for(const section of sections)section.hidden=section.id!==id;
  $('kpis').hidden=id!=='overview';
  for(const link of document.querySelectorAll('.rail a[href^="#"]')){const current=link.getAttribute('href')==='#'+id;link.classList.toggle('active',current);if(current)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current');}
@@ -2825,16 +2881,17 @@ function showSection(id,updateHash=true){
  if(id!=='flows'&&frameTimer){clearInterval(frameTimer);frameTimer=null;$('playFrames').textContent='▶ 播放';$('playFrames').setAttribute('aria-pressed','false');}
  if(updateHash&&location.hash!=='#'+id)history.pushState(null,'','#'+id);
  window.scrollTo({top:0,behavior:'instant'});
+ if(!render)return;
  requestAnimationFrame(()=>{
-  if(activeSection!==id)return;
-  const chartId=id==='overview'?'topology':id==='configuration'?'topologyConfig':null;if(!chartId||!$(chartId))return;
-  const view=storedCharts.get(chartId)?.instance?.getOption().series?.[0];
-  renderTopology();
-  const series=storedCharts.get(chartId)?.option?.series?.[0];
+   if(activeSection!==id)return;
+   const chartId=id==='overview'?'topology':id==='configuration'?'topologyConfig':null;
+   const view=storedCharts.get(chartId)?.instance?.getOption().series?.[0];
+   renderSection();
+   const series=storedCharts.get(chartId)?.option?.series?.[0];
   if(view&&series){if(view.zoom!=null)series.zoom=view.zoom;if(view.center!=null)series.center=view.center;}
  });
 }
-function initNavigation(){for(const link of document.querySelectorAll('.rail a[href^="#"]'))link.addEventListener('click',event=>{if(event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;event.preventDefault();showSection(link.getAttribute('href').slice(1));});window.addEventListener('hashchange',()=>showSection(location.hash.slice(1),false));showSection(location.hash.slice(1)||'overview',false);}
+function initNavigation(){for(const link of document.querySelectorAll('.rail a[href^="#"]'))link.addEventListener('click',event=>{if(event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;event.preventDefault();showSection(link.getAttribute('href').slice(1));});window.addEventListener('hashchange',()=>showSection(location.hash.slice(1),false));showSection(location.hash.slice(1)||'overview',false,false);}
 
 function pathCells(){const ids=endpointIds(),switches=new Set(C.manifest.switches||[]),adj=new Map();for(const e of C.manifest.links||[]){for(const[a,b]of [[e.src,e.dst],[e.dst,e.src]]){if(!adj.has(a))adj.set(a,[]);adj.get(a).push({node:b,latency:e.latency_ns,bandwidth:e.bandwidth_bps/1e9});}}const metric=$('pathMetric').value,data=[];ids.forEach((source,i)=>{const best=new Map([[source,{hops:0,latency:0,bandwidth:0}]]),todo=[source];while(todo.length){const a=todo.shift(),prev=best.get(a);if(a!==source&&!switches.has(a))continue;for(const e of adj.get(a)||[]){const candidate={hops:prev.hops+1,latency:prev.latency+e.latency,bandwidth:prev.hops?Math.min(prev.bandwidth,e.bandwidth):e.bandwidth},old=best.get(e.node);if(!old||candidate.hops<old.hops||(candidate.hops===old.hops&&candidate.latency<old.latency)){best.set(e.node,candidate);todo.push(e.node);}}}ids.forEach((d,j)=>{if(best.has(d))data.push([j,i,best.get(d)[metric]]);});});heat('pathMatrix',ids.map(String),ids.map(String),data,metric==='hops'?'跳':metric==='latency'?'ns':'Gbit/s');}
 function deploymentData(){
@@ -2865,7 +2922,7 @@ function parallelGroups(parallel){const groups=new Map(),rows=parallel.filter(p=
 function renderClusterMetrics(){const {root,parallel,mem}=deploymentData();if(!root.children.length)empty('parallel','缺少实例与 rank 分配配置');else{const {groups,rows}=parallelGroups(parallel);if(!groups.size)empty('parallel','当前配置的 TP / PP / DP / EP 均为 1');else{const kind={TP:0,PP:1,DP:2,EP:3},names=[...groups.keys()].sort((a,b)=>kind[a.slice(0,2)]-kind[b.slice(0,2)]||a.localeCompare(b,undefined,{numeric:true})).reverse(),ids=rows.map(p=>p.rank),cells=[];names.forEach((g,i)=>groups.get(g).forEach(rank=>{const j=ids.indexOf(rank);if(j>=0)cells.push([j,i,1]);}));heat('parallel',ids.map(String),names,cells,'成员');}}
  const tiers=[['cxl_mem','CXL'],['remote_mem','Remote']];for(const[key,label]of tiers){const spec=C.memory[key]||{},raw=C.cluster[key]||{};if(Object.keys(spec).length||Object.keys(raw).length)mem.push({name:label,bw:raw.mem_bw??spec['mem-bw'],capacity:raw.mem_size,latency:raw.mem_latency??spec['mem-latency']});} const valid=mem.filter(m=>Number.isFinite(m.bw));bars('memory',valid.map(m=>m.name),[{name:'带宽',data:valid.map(m=>m.bw)}],'GB/s');}
 function renderConfigs(){renderTopology();const links=(C.manifest.links||[]).map((e,i)=>({...e,origIndex:i})).sort((a,b)=>linkClassOrder(a.link_class||'unknown')-linkClassOrder(b.link_class||'unknown')||a.origIndex-b.origIndex),shown=links,labels=shown.map(e=>`#${e.origIndex} ${deviceName(e.src)} ↔ ${deviceName(e.dst)}${e.link_class?` [${linkClassShort(e.link_class)}]`:''}`);bars('linkCapacity',labels,[{name:'配置带宽',data:shown.map(e=>({value:e.bandwidth_bps/1e9,itemStyle:e.link_class?{color:linkClassColor(e.link_class)}:undefined}))}],'Gbit/s');bars('linkLatency',labels,[{name:'传播时延',data:shown.map(e=>({value:e.latency_ns,itemStyle:e.link_class?{color:linkClassColor(e.link_class)}:undefined}))}],'ns');pathCells();renderClusterMetrics();}
-function renderSources(){table('sourceTable',['数据源','状态','大小','文件'],M.files.map(f=>[f.kind,f.exists?'已识别':'缺失',f.exists?num(f.bytes/2**20)+' MiB':'—',f.path||'—']));const warnings=[...M.warnings,...(C.warnings||[]),...(D.ports.warnings||[]),...(D.qps.warnings||[]),...(D.trace.warnings||[])];const notes=['网页可合并最细粒度的整数倍；始终从原始汇总重算，点击应用后生效，不能细化到低于生成粒度。','时间筛选以报告分箱为边界；端口按区间结束时间、流按开始时间、请求按到达时间归窗。','端口利用率按参与流的 [开始, 完成) 时间并集 / 所选总时间计算，包含流内包间空隙；UDP 与反向 ACK/NACK 的实际端口观测建立流参与关系。缺少完整 trace / FCT 或无法确认覆盖时显示未知。','逐端口字节包括包头、控制包与逐跳转发；直连 / 交换网络汇总仅取 GPU 侧端口，交换机侧不重复计数。','消息大小分布保留全部流的精确字节大小，滚轮缩放时重新分桶，最细 1 B；FCT 的 CDF 与分位数按对数分箱近似，散点和明细默认显示全部有效流与请求记录。','物理端口筛选作用于端口与队列图。','包事件总量、丢弃排行、协议分布标示为整个已处理区间；事件计数不是唯一包数。','配置声明的容量、算法与候选路径不等于实际占用、执行顺序或 ECMP 路径。',...warnings];$('notes').innerHTML='<ul>'+notes.map(n=>`<li>${esc(n)}</li>`).join('')+'</ul>';}
+function renderSources(){table('sourceTable',['数据源','状态','大小','文件'],M.files.map(f=>[f.kind,f.exists?'已识别':'缺失',f.exists?num(f.bytes/2**20)+' MiB':'—',f.path||'—']));const warnings=[...M.warnings,...(C.warnings||[]),...(D.ports.warnings||[]),...(D.qps.warnings||[]),...(D.trace.warnings||[])];const notes=['网页可合并最细粒度的整数倍；始终从原始汇总重算，点击应用后生效，不能细化到低于生成粒度。','时间筛选以报告分箱为边界；端口按区间结束时间、流按开始时间、请求按到达时间归窗。','端口利用率按参与流的 [开始, 完成) 时间并集 / 所选总时间计算，包含流内包间空隙；UDP 与反向 ACK/NACK 的实际端口观测建立流参与关系。缺少完整 trace / FCT 或无法确认覆盖时显示未知。','逐端口字节包括包头、控制包与逐跳转发；直连 / 交换网络汇总仅取 GPU 侧端口，交换机侧不重复计数。','消息大小分布保留全部流的精确字节大小，滚轮缩放时重新分桶，最细 1 B；FCT 的 CDF 与分位数按全量流的对数分箱近似。逐流散点和明细可抽样，筛选仅作用于报告中保留的明细。','物理端口筛选作用于端口与队列图。','包事件总量、丢弃排行、协议分布标示为整个已处理区间；事件计数不是唯一包数。','配置声明的容量、算法与候选路径不等于实际占用、执行顺序或 ECMP 路径。',...warnings];$('notes').innerHTML='<ul>'+notes.map(n=>`<li>${esc(n)}</li>`).join('')+'</ul>';}
 function syncTime(){
  const startValue=Number($('timeLo').value),endValue=Number($('timeHi').value);
  const start=Math.min(Math.max(0,Number.isFinite(startValue)?Math.round(startValue*1e6):0),Math.max(0,configNs-1));
@@ -2889,7 +2946,7 @@ async function apply(){
   const view=await viewForFactor(factor);if(sequence!==applySequence)return;
   activateView(factor,view);syncTime();state.linkClass=$('linkClassFilter').value;state.port=$('portFilter').value;state.direction=$('direction').value;
   state.frame=0;flowPage=0;
-  const ports=renderPorts(),groups=renderFlows();showKpis(groups,ports);renderLinkClassSummary(ports,groups);renderServing();renderTrace();renderTopology();
+   renderSection();
   await new Promise(resolve=>requestAnimationFrame(resolve));
   if(sequence===applySequence)$('applyStatus').textContent=windowFactor(false)===activeWindowFactor?'已应用'+windowSnapNote:'窗口时长待应用';
  }catch(error){
@@ -2908,7 +2965,7 @@ function buildPortFilterOptions(){
  return '<option value="all">全部端口</option>'+[...byBucket.values()].map(g=>`<optgroup label="${esc(`${g.label} (${g.ports.length} 端口)`)}">${g.ports.map(p=>`<option value="${p.node}:${p.port}">${esc(portName(p))}</option>`).join('')}</optgroup>`).join('');
 }
 function init(){if(typeof echarts==='undefined')throw new Error('内嵌 ECharts 未加载');initNavigation();$('runName').textContent=M.name;$('timeLo').max=configNs/1e6;$('timeHi').max=configNs/1e6;$('timeHi').value=configNs/1e6;const classes=[...new Set([...D.ports.ports.map(p=>p.link_class||p.group),...Object.values(C.routes||{})].filter(x=>x&&x!=='transit'&&x!=='unknown'))].sort((a,b)=>linkClassOrder(a)-linkClassOrder(b)||a.localeCompare(b));$('linkClassFilter').innerHTML='<option value="all">全部链路</option>'+classes.map(c=>`<option value="${esc(c)}">${esc(groupName(c))}</option>`).join('');$('portFilter').innerHTML=buildPortFilterOptions();const ids=allEndpointIds();const flowOptions='<option value="all">全部节点</option>'+ids.map(i=>`<option value="${i}">节点 ${i}</option>`).join('');$('flowSrcFilter').innerHTML=flowOptions;$('flowDstFilter').innerHTML=flowOptions;$('windowSizeList').innerHTML=availableWindowFactors().map(factor=>`<option value="${msText(sourceBinNs*factor/1e6)}"></option>`).join('');$('windowSize').value=msText(sourceBinNs/1e6);$('windowSize').min=msText(sourceBinNs/1e6);$('windowSize').oninput=()=>{$('applyStatus').textContent='窗口时长待应用';};$('windowSize').onkeydown=e=>{if(e.key==='Enter')apply();};$('applyFilters').onclick=apply;$('resetFilters').onclick=()=>{$('timeLo').value=0;$('timeHi').value=configNs/1e6;$('linkClassFilter').value='all';$('portFilter').value='all';apply();};$('frameMs').onchange=()=>{state.frame=0;renderFrame();};for(const id of ['flowSport','flowDport','flowSizeMin','flowSizeMax','flowFctMin','flowFctMax','flowStartMin','flowStartMax','flowSlowMin','flowSlowMax'])$(id).oninput=()=>{flowPage=0;renderFlowTable();};for(const id of ['flowSrcFilter','flowDstFilter'])$(id).onchange=()=>{flowPage=0;renderFlowTable();};$('flowClearFilters').onclick=()=>{for(const id of ['flowSport','flowDport','flowSizeMin','flowSizeMax','flowFctMin','flowFctMax','flowStartMin','flowStartMax','flowSlowMin','flowSlowMax'])$(id).value='';$('flowSrcFilter').value='all';$('flowDstFilter').value='all';flowPage=0;renderFlowTable();};for(const id of ['matrixMetric','pathMetric','qpStatistic','qpAggMode','portAggMode','portAggStat','portHeatMode'])$(id).onchange=()=>id==='pathMetric'?pathCells():id==='matrixMetric'?renderFlows():renderPorts();$('frameSlider').oninput=()=>{state.frame=+$('frameSlider').value;renderFrame();};$('playFrames').onclick=()=>{if(frameTimer){clearInterval(frameTimer);frameTimer=null;$('playFrames').textContent='▶ 播放';$('playFrames').setAttribute('aria-pressed','false');}else{$('playFrames').textContent='❚❚ 暂停';$('playFrames').setAttribute('aria-pressed','true');frameTimer=setInterval(()=>{state.frame=(state.frame+1)%(Number($('frameSlider').max)+1);renderFrame();},800);}};
- $('flowPrev').onclick=()=>{flowPage--;renderFlowTable();};$('flowNext').onclick=()=>{flowPage++;renderFlowTable();};renderSources();renderConfigs();apply();}
+  $('flowPrev').onclick=()=>{flowPage--;renderFlowTable();};$('flowNext').onclick=()=>{flowPage++;renderFlowTable();};apply();}
 try{init();window.dashboard={data:D,state,apply,charts:storedCharts};matchMedia('(prefers-color-scheme: light)').addEventListener('change',()=>{loadTheme();apply();});}catch(e){$('bootError').style.display='block';$('bootError').textContent='报告初始化失败：'+e.message;console.error(e);}
 </script></body></html>'''
 
@@ -3155,17 +3212,27 @@ def build_report(args):
             'duration_ns': duration, 'bin_ns': args.window_ns,
             'window_ms': args.window_ns / 1000000,
             'bins': args.bins, 'files': files, 'warnings': warnings}
+    flow_details = flows.pop('sample')
     data = {'meta': meta, 'config': config, 'ports': ports, 'flows': flows,
-            'qps': qps, 'trace': trace, 'serving': serving, 'compare': comparison}
+            'qps': {'warnings': qps['warnings'], 'pairs': [
+                {'src': pair['src'], 'dst': pair['dst']} for pair in qps['pairs']
+            ]},
+            'trace': {key: trace[key] for key in ('processed', 'status', 'warnings')}}
     _BAR.update('render', 0.2, 'Rendering HTML', force=True)
-    payload = json.dumps(data, ensure_ascii=False, separators=(',', ':'), allow_nan=False).replace('<', '\\u003c')
+    def encode_payload(value):
+        return json.dumps(value, ensure_ascii=False, separators=(',', ':'),
+                          allow_nan=False).replace('<', '\\u003c')
+
     asset = load_echarts(args.echarts_js)
     dagre_asset = load_dagre(args.dagre_js)
     # Replacement values may contain token-like source text; replace each
     # placeholder exactly once in a single regular-expression pass.
-    replacements = {'__TITLE__': html.escape(meta['name']), '__DATA__': payload,
+    replacements = {'__TITLE__': html.escape(meta['name']), '__DATA__': encode_payload(data),
+                    '__FLOW_DETAILS__': encode_payload(flow_details),
+                    '__SERVING_DATA__': encode_payload({'serving': serving, 'compare': comparison}),
+                    '__PORTS_DATA__': encode_payload(qps), '__PACKETS_DATA__': encode_payload(trace),
                     '__ECHARTS__': asset, '__DAGRE__': dagre_asset}
-    content = re.sub(r'__TITLE__|__DATA__|__ECHARTS__|__DAGRE__', lambda m: replacements[m.group()], DASHBOARD_HTML)
+    content = re.sub('|'.join(replacements), lambda m: replacements[m.group()], DASHBOARD_HTML)
     _BAR.update('render', 0.8, 'Writing HTML', force=True)
     _atomic_text(output, content)
     _BAR.complete('render', 'Done')
@@ -3198,7 +3265,8 @@ def main():
     parser.add_argument('--window-ms', dest='window_ns', type=_window_ms_ns,
                         default=100000000, metavar='MS',
                         help='Finest retained time window in milliseconds; webpage can combine whole windows (default: 100)')
-    parser.add_argument('--max-flow-samples', type=int, help='Optional reservoir size for flow scatter/detail; default retains all flows')
+    parser.add_argument('--max-flow-samples', type=int, default=50000,
+                        help='Maximum flow records embedded for scatter plots and detail (default: %(default)s); aggregates use all flows')
     parser.add_argument('--max-flow-groups', type=int, help='Optional maximum (source,destination,time) aggregate groups; default is unlimited')
     parser.add_argument('--max-request-samples', type=int, help='Optional maximum embedded request rows; default retains all requests')
     parser.add_argument('--trace-engine', choices=('auto', 'python', 'numpy'), default='auto', help='Bounded trace reader; auto uses NumPy when installed, otherwise standard Python')

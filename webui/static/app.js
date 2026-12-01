@@ -5,6 +5,8 @@
   const DRAFT_KEY = "llmsim_webui_draft_v1";
   const TAB_KEY = "llmsim_webui_tab_v1";
   const SELECTED_RUN_KEY = "llmsim_webui_selected_run_v1";
+  const ACTIVE_POLL_MS = 15_000;
+  const IDLE_POLL_MS = 60_000;
 
   const GROUP_LABELS_ZH = {
     scheduling: "调度参数",
@@ -31,7 +33,7 @@
     num_speculative_tokens: "投机解码草稿长度 N；0 为关闭，正数指定 N，-1 使用 configs/spec_decode.json 中的公开默认值。",
     spec_acceptance_rate: "目标模型对草稿 token 的边际接受率（平均接受长度 = 1 + rate × N）；留空则用模型默认值。",
     spec_acceptance_policy: "投机解码接受长度采样策略：FIXED（固定接受率）、DECAY（随位置衰减）、CUSTOM（自定义）。",
-    request_routing_policy: "多实例请求路由策略：LOAD（加权最小负载，默认）、RR（轮询）、RAND（随机）、CUSTOM（自定义）。",
+    request_routing_policy: "多实例请求路由策略：LOAD（加权最小负载，默认）、SESSION（首轮按负载路由，后续轮次留在同一实例）、RR（轮询）、RAND（随机）、CUSTOM（自定义）。",
     expert_routing_policy: "MoE 专家 token 路由策略：BALANCED（均衡解析近似，默认）、RR（轮询）、RAND（随机）、CUSTOM（使用 --gate-stats 实测值）。",
     gate_stats: "由 bench 记录的 gate_stats.json 路径，仅在 --expert-routing-policy=CUSTOM 时生效。",
     enable_block_copy: "对相同形状与序列结构的 Transformer 块复用 trace 行以加速仿真；随机路由需保留逐层差异时可关闭。",
@@ -73,20 +75,32 @@
     stashedCollectiveLinks: null,
     activeFaultIdx: 0,
     selectedRunId: null,
+    activeTab: "cluster",
+    activeRunCount: 0,
     logEventSource: null,
     logBuffer: "",
     validateTimer: null,
-    commViz: {
+    commTrace: {
       runId: null,
-      data: null,
+      mode: "collectives",
+      hasCommTrace: false,
+      overview: null,
       layout: null,
+      filters: { iteration: "", domain: "ALL", commType: "ALL", faultOnly: false, query: "", offset: 0, limit: 400 },
+      framesData: null,
+      framesRequest: null,
       frameIdx: 0,
-      playing: false,
-      timer: null,
-      speedMs: 180,
-      commFilter: "ALL",
-      selectedFlowKey: null,
-      windowRangeNs: null,
+      playSpeedMs: 320,
+      currentCollId: null,
+      detailRequest: null,
+      detail: null,
+      activeStepKey: "ALL",
+      microCursorNs: null,
+      selectedSfId: null,
+      collPlaying: false,
+      collTimer: null,
+      stepPlaying: false,
+      stepTimer: null,
     },
   };
 
@@ -150,6 +164,7 @@
     $$(".tab-panel").forEach((p) => p.classList.remove("active"));
     targetBtn.classList.add("active");
     targetPanel.classList.add("active");
+    state.activeTab = tab;
     try { localStorage.setItem(TAB_KEY, tab); } catch {}
     if (window.location.hash !== `#${tab}`) {
       history.replaceState(null, "", `#${tab}`);
@@ -158,7 +173,8 @@
     if (tab === "network") renderTopologyGraph();
     if (tab === "faults") renderFaultTopologyGraph();
     if (tab === "preview") refreshPreview();
-    if (tab === "runs") refreshRuns();
+    if (tab === "profiler") refreshProfilerTab();
+    updateTaskPolling({ refreshNow: true });
   }
 
   function initTabs() {
@@ -167,12 +183,99 @@
     });
   }
 
+  function getHardwareDefaultNpuMem(hwName) {
+    const hw = (state.catalog.hardware || []).find((h) => h.name === hwName);
+    if (!hw) return null;
+    const out = {};
+    const src = hw.npu_mem && typeof hw.npu_mem === "object" ? hw.npu_mem : null;
+    if (src) {
+      if (src.mem_size != null) out.mem_size = src.mem_size;
+      if (src.mem_bw != null) out.mem_bw = src.mem_bw;
+      if (src.mem_latency != null) out.mem_latency = src.mem_latency;
+    }
+    const rawNpu = hw.defaults?.defaults?.npu_mem;
+    if (rawNpu && typeof rawNpu === "object") {
+      for (const k of ["mem_size", "mem_bw", "mem_latency"]) {
+        if (out[k] == null && rawNpu[k] != null) {
+          const v = typeof rawNpu[k] === "object" ? rawNpu[k].value : rawNpu[k];
+          if (typeof v === "number" && !Number.isNaN(v)) out[k] = v;
+        }
+      }
+    }
+    const spec = hw.defaults?.spec;
+    if (spec && typeof spec === "object") {
+      if (out.mem_size == null && typeof spec.memory_total_gib === "number") out.mem_size = spec.memory_total_gib;
+      if (out.mem_bw == null && typeof spec.memory_bw_gbps === "number") out.mem_bw = spec.memory_bw_gbps;
+    }
+    return Object.keys(out).length ? out : null;
+  }
+
+  function applyHardwareDefaultsToInstance(inst, { overwrite = false } = {}) {
+    if (!inst || typeof inst !== "object") return;
+    if (!inst.hardware && Array.isArray(state.catalog.hardware) && state.catalog.hardware.length > 0) {
+      inst.hardware = state.catalog.hardware[0].name;
+    }
+    const defMem = getHardwareDefaultNpuMem(inst.hardware);
+    if (overwrite) {
+      if (defMem) {
+        inst.npu_mem = { ...defMem };
+      } else if (inst.npu_mem && typeof inst.npu_mem === "object") {
+        delete inst.npu_mem.mem_size;
+        delete inst.npu_mem.mem_bw;
+        delete inst.npu_mem.mem_latency;
+        if (Object.keys(inst.npu_mem).length === 0) delete inst.npu_mem;
+      }
+      return;
+    }
+    if (!defMem) return;
+    if (!inst.npu_mem || typeof inst.npu_mem !== "object") {
+      inst.npu_mem = { ...defMem };
+      return;
+    }
+    for (const k of ["mem_size", "mem_bw", "mem_latency"]) {
+      if (inst.npu_mem[k] == null && defMem[k] != null) {
+        inst.npu_mem[k] = defMem[k];
+      }
+    }
+  }
+
+  function syncClusterHardwareDefaults(cluster, { overwrite = false } = {}) {
+    if (!cluster || !Array.isArray(cluster.nodes)) return;
+    for (const node of cluster.nodes) {
+      if (!node || !Array.isArray(node.instances)) continue;
+      for (const inst of node.instances) {
+        applyHardwareDefaultsToInstance(inst, { overwrite });
+      }
+    }
+  }
+
   // --- Cluster & Instances Rendering ---
+  function isClusterDpEnabled() {
+    const nodes = state.spec.cluster?.nodes || [];
+    return nodes.some((n) => (n.instances || []).some((inst) => Boolean(inst.dp_group)));
+  }
+
+  function setClusterDpMode(enabled) {
+    const nodes = state.spec.cluster?.nodes || [];
+    nodes.forEach((n) => {
+      (n.instances || []).forEach((inst) => {
+        if (enabled) {
+          inst.dp_group = "A";
+          inst.pd_type = null;
+        } else {
+          delete inst.dp_group;
+        }
+      });
+    });
+  }
+
   function renderCluster() {
     const c = state.spec.cluster;
     if (!Array.isArray(c.nodes)) c.nodes = [];
     c.num_nodes = c.nodes.length;
     $("#cluster-num-nodes").value = c.num_nodes;
+    const dpModeSel = $("#cluster-dp-mode");
+    if (dpModeSel) dpModeSel.value = isClusterDpEnabled() ? "on" : "off";
     $("#cluster-link-bw").value = Array.isArray(c.link_bw) ? c.link_bw.join(", ") : "";
     $("#cluster-link-lat").value = Array.isArray(c.link_latency) ? c.link_latency.join(", ") : "";
 
@@ -238,11 +341,16 @@
 
       card.querySelector('[data-act="add-inst"]').addEventListener("click", () => {
         if (!Array.isArray(node.instances)) node.instances = [];
-        node.instances.push({
+        const defaultHw = state.catalog.hardware[0]?.name || "RTXPRO6000";
+        const newInst = {
           model_name: state.catalog.models[0]?.id || "meta-llama/Llama-3.1-8B",
-          hardware: state.catalog.hardware[0]?.name || "RTXPRO6000",
+          hardware: defaultHw,
           num_npus: 1, tp_size: 1, pp_size: 1, ep_size: 1,
-        });
+          pd_type: null,
+        };
+        if (isClusterDpEnabled()) newInst.dp_group = "A";
+        applyHardwareDefaultsToInstance(newInst, { overwrite: true });
+        node.instances.push(newInst);
         node.num_instances = node.instances.length;
         renderCluster();
         onSpecMutated();
@@ -260,12 +368,17 @@
 
       const slot = card.querySelector(".instances-slot");
       (node.instances || []).forEach((inst, ii) => {
+        if (!("pd_type" in inst)) inst.pd_type = null;
         const npu = inst.npu_mem || {};
         const hwInfo = hwMap.get(inst.hardware);
-        const modelShort = (inst.model_name || "").split("/").pop();
-        const hasProfile = hwInfo && hwInfo.profiled_models.some((m) => m.toLowerCase() === (modelShort || "").toLowerCase());
+        const modelFull = (inst.model_name || "").toLowerCase();
+        const modelShort = modelFull.split("/").pop();
+        const hasProfile = hwInfo && hwInfo.profiled_models.some((m) => {
+          const ml = m.toLowerCase();
+          return ml === modelFull || ml.split("/").pop() === modelShort;
+        });
         const profileHint = inst.hardware
-          ? (hasProfile ? `已找到性能数据：profiler/perf/${inst.hardware}` : `未在 profiler/perf/${inst.hardware} 中找到同名目录`)
+          ? (hasProfile ? `已找到性能数据：profiler/perf/${inst.hardware}/${inst.model_name}` : `未在 profiler/perf/${inst.hardware} 中找到 ${inst.model_name} 的性能数据`)
           : "";
 
         const modelOptions = state.catalog.models.map((m) =>
@@ -274,11 +387,16 @@
         const customModel = inst.model_name && !state.catalog.models.some((m) => m.id === inst.model_name)
           ? `<option value="${escapeHtml(inst.model_name)}" selected>${escapeHtml(inst.model_name)} (自定义)</option>` : "";
 
-        const hwOptions = state.catalog.hardware.map((h) =>
-          `<option value="${escapeHtml(h.name)}" ${h.name === inst.hardware ? "selected" : ""}>${escapeHtml(h.name)}</option>`
-        ).join("");
+        const hwOptions = state.catalog.hardware.map((h) => {
+          const m = getHardwareDefaultNpuMem(h.name) || {};
+          const specTag = (m.mem_size != null || m.mem_bw != null)
+            ? ` (${[m.mem_size != null ? `${m.mem_size} GB` : null, m.mem_bw != null ? `${m.mem_bw} GB/s` : null].filter(Boolean).join(" · ")})`
+            : "";
+          return `<option value="${escapeHtml(h.name)}" ${h.name === inst.hardware ? "selected" : ""}>${escapeHtml(h.name + specTag)}</option>`;
+        }).join("");
         const customHw = inst.hardware && !hwMap.has(inst.hardware)
           ? `<option value="${escapeHtml(inst.hardware)}" selected>${escapeHtml(inst.hardware)} (自定义)</option>` : "";
+        const hwDefMem = getHardwareDefaultNpuMem(inst.hardware) || {};
 
         const icard = document.createElement("div");
         icard.className = "inst-card";
@@ -314,10 +432,6 @@
               <input type="number" readonly value="${(inst.tp_size || 1) * (inst.pp_size || 1)}" />
             </label>
             <label class="field">
-              <span>数据并行组 dp_group</span>
-              <input type="text" data-f="dp_group" value="${escapeHtml(inst.dp_group ?? "")}" placeholder="无" />
-            </label>
-            <label class="field">
               <span>PD 分离角色 pd_type</span>
               <select data-f="pd_type">
                 <option value="" ${!inst.pd_type ? "selected" : ""}>null（混部）</option>
@@ -327,15 +441,15 @@
             </label>
             <label class="field">
               <span>显存容量 npu_mem.mem_size (GB)</span>
-              <input type="number" step="any" data-npu="mem_size" value="${npu.mem_size ?? ""}" placeholder="硬件默认" />
+              <input type="number" step="any" data-npu="mem_size" value="${npu.mem_size ?? ""}" placeholder="${hwDefMem.mem_size != null ? `默认 ${hwDefMem.mem_size}` : "硬件默认"}" />
             </label>
             <label class="field">
               <span>显存带宽 npu_mem.mem_bw (GB/s)</span>
-              <input type="number" step="any" data-npu="mem_bw" value="${npu.mem_bw ?? ""}" placeholder="硬件默认" />
+              <input type="number" step="any" data-npu="mem_bw" value="${npu.mem_bw ?? ""}" placeholder="${hwDefMem.mem_bw != null ? `默认 ${hwDefMem.mem_bw}` : "硬件默认"}" />
             </label>
             <label class="field">
               <span>显存延迟 npu_mem.mem_latency (ns)</span>
-              <input type="number" step="any" data-npu="mem_latency" value="${npu.mem_latency ?? ""}" placeholder="0" />
+              <input type="number" step="any" data-npu="mem_latency" value="${npu.mem_latency ?? ""}" placeholder="${hwDefMem.mem_latency != null ? `默认 ${hwDefMem.mem_latency}` : "0"}" />
             </label>
           </div>
         `;
@@ -353,10 +467,18 @@
             if (["tp_size", "pp_size", "ep_size"].includes(k)) {
               inst[k] = Math.max(1, parseInt(el.value, 10) || 1);
               inst.num_npus = (inst.tp_size || 1) * (inst.pp_size || 1);
-            } else if (k === "dp_group" || k === "pd_type") {
+            } else if (k === "pd_type") {
               const v = el.value.trim();
-              if (v === "") delete inst[k];
-              else inst[k] = v;
+              if (v === "") {
+                inst[k] = null;
+              } else {
+                inst[k] = v;
+                // PD disaggregation cannot be combined with dp_group; clear cluster dp_group automatically
+                setClusterDpMode(false);
+              }
+            } else if (k === "hardware") {
+              inst.hardware = el.value;
+              applyHardwareDefaultsToInstance(inst, { overwrite: true });
             } else {
               inst[k] = el.value;
             }
@@ -390,62 +512,131 @@
     return state.spec.cluster.ns3;
   }
 
-  function buildDefaultNs3ForCluster(cluster) {
-    const nodes = Array.isArray(cluster.nodes) ? cluster.nodes : [];
+  function getAutogenOptions() {
+    const mode = ($("#autogen-mode")?.value || "clos").trim();
+    const numSpines = Math.max(1, Math.min(64, parseInt($("#autogen-spines")?.value, 10) || 2));
+    const nvlinkBw = Math.max(1, Number($("#autogen-nvlink-bw")?.value) || 3600);
+    const rdmaBw = Math.max(1, Number($("#autogen-rdma-bw")?.value) || 200);
+    const uplinkBw = Math.max(1, Number($("#autogen-uplink-bw")?.value) || 200);
+    return { mode, numSpines, nvlinkBw, rdmaBw, uplinkBw };
+  }
+
+  const MAX_GPUS_PER_NVSWITCH = 8;
+
+  function getClusterNodeGpuLists(cluster) {
+    const nodes = Array.isArray(cluster?.nodes) ? cluster.nodes : [];
     const nodeGpuLists = [];
     let cursor = 0;
+    let splitFromLargeNode = false;
     for (const node of nodes) {
       const gpus = [];
       for (const inst of node.instances || []) {
         const cnt = Math.max(1, Number(inst.num_npus || (inst.tp_size || 1) * (inst.pp_size || 1)));
         for (let k = 0; k < cnt; k++) gpus.push(cursor++);
       }
-      nodeGpuLists.push(gpus);
+      if (gpus.length > MAX_GPUS_PER_NVSWITCH) {
+        splitFromLargeNode = true;
+        for (let i = 0; i < gpus.length; i += MAX_GPUS_PER_NVSWITCH) {
+          nodeGpuLists.push(gpus.slice(i, i + MAX_GPUS_PER_NVSWITCH));
+        }
+      } else {
+        nodeGpuLists.push(gpus);
+      }
     }
-    const totalGpus = cursor;
+    return { nodeGpuLists, totalGpus: cursor, splitFromLargeNode };
+  }
+
+  function updateAutogenRatioHint() {
+    const hint = $("#autogen-ratio-hint");
+    if (!hint) return;
+    const { nodeGpuLists, splitFromLargeNode } = getClusterNodeGpuLists(state.spec.cluster);
+    if (nodeGpuLists.length <= 1) {
+      hint.textContent = "当前仅 1 个物理主机（≤8 卡）：一键生成将只创建机内 NVSwitch，不需要 Leaf / Spine 交换机。";
+      return;
+    }
+    const opts = getAutogenOptions();
+    const numNodes = nodeGpuLists.length;
+    const maxGpusPerNode = Math.max(1, ...nodeGpuLists.map((g) => g.length));
+    const leafDownCount = opts.mode === "rail" ? numNodes : maxGpusPerNode;
+    const leafCount = opts.mode === "rail" ? maxGpusPerNode : numNodes;
+    const downBw = leafDownCount * opts.rdmaBw;
+    const upBw = opts.numSpines * opts.uplinkBw;
+    const ratio = downBw / Math.max(1, upBw);
+    const nonBlockingSpines = Math.max(1, Math.ceil(downBw / Math.max(1, opts.uplinkBw)));
+    const ratioLabel = ratio <= 1.001
+      ? `<strong style="color:var(--ok)">${ratio.toFixed(2)}:1（无阻塞 Full-Bisection）</strong>`
+      : `<strong style="color:var(--warn)">${ratio.toFixed(2)}:1 收敛</strong>（需 ${nonBlockingSpines} 台 Spine 可达 1:1 无阻塞）`;
+    const splitNote = splitFromLargeNode ? `（单节点 >8 卡已按每 8 卡 1 台 NVSwitch 拆分为 ${numNodes} 个物理域）` : "";
+    hint.innerHTML = `预计生成：${numNodes} 台 NVSwitch · ${leafCount} 台 Leaf · ${opts.numSpines} 台 Spine${splitNote} | 单台 Leaf 下行 ${downBw} Gbps (${leafDownCount}×${opts.rdmaBw}G) / 上行 ${upBw} Gbps (${opts.numSpines}×${opts.uplinkBw}G) = ${ratioLabel}`;
+  }
+
+  function buildDefaultNs3ForCluster(cluster, opts = {}) {
+    const { nodeGpuLists, totalGpus } = getClusterNodeGpuLists(cluster);
     if (totalGpus <= 1) {
       return {
         dump_routes: true,
-        config: { CC_MODE: 1, HEADROOM_FACTOR: 3, ENABLE_NETWORK_MONITOR: 1 },
+        config: { CC_MODE: 1, HEADROOM_FACTOR: 3, ENABLE_NETWORK_MONITOR: 1, ENABLE_COMM_TRACE: 2 },
       };
     }
+
+    const mode = opts.mode || "clos";
+    const numSpines = Math.max(1, Math.min(64, parseInt(opts.numSpines, 10) || 2));
+    const nvlinkBw = Math.max(1, Number(opts.nvlinkBw) || 3600);
+    const rdmaBw = Math.max(1, Number(opts.rdmaBw) || 200);
+    const uplinkBw = Math.max(1, Number(opts.uplinkBw) || 200);
 
     const switches = [];
     const links = [];
     let nextSw = totalGpus;
 
-    // Intra-node NVSwitch per node with >1 GPU (or when multi-node)
-    const nvSwIds = [];
+    // Intra-node NVSwitch per node with >1 GPU
     for (const gpus of nodeGpuLists) {
       if (gpus.length > 1) {
         const sw = nextSw++;
         switches.push(sw);
-        nvSwIds.push(sw);
         for (const g of gpus) {
-          links.push({ src: g, dst: sw, bandwidth_gbps: 3600, latency_ns: 250, link_class: "nvlink" });
+          links.push({ src: g, dst: sw, bandwidth_gbps: nvlinkBw, latency_ns: 250, link_class: "nvlink" });
         }
-      } else {
-        nvSwIds.push(null);
       }
     }
 
     // Inter-node RDMA leaf-spine when there are multiple nodes
     if (nodeGpuLists.length > 1) {
       const leafIds = [];
-      for (const gpus of nodeGpuLists) {
-        const leaf = nextSw++;
-        switches.push(leaf);
-        leafIds.push(leaf);
-        for (const g of gpus) {
-          links.push({ src: g, dst: leaf, bandwidth_gbps: 200, latency_ns: 500, link_class: "rdma" });
+      if (mode === "rail") {
+        // Rail-Optimized: GPU local index k across all nodes connects to Leaf k
+        const maxRails = Math.max(1, ...nodeGpuLists.map((g) => g.length));
+        for (let r = 0; r < maxRails; r++) {
+          const leaf = nextSw++;
+          switches.push(leaf);
+          leafIds.push(leaf);
+          for (const gpus of nodeGpuLists) {
+            if (r < gpus.length) {
+              links.push({ src: gpus[r], dst: leaf, bandwidth_gbps: rdmaBw, latency_ns: 500, link_class: "rdma" });
+            }
+          }
+        }
+      } else {
+        // Standard Clos: 1 Leaf (ToR) per node
+        for (const gpus of nodeGpuLists) {
+          const leaf = nextSw++;
+          switches.push(leaf);
+          leafIds.push(leaf);
+          for (const g of gpus) {
+            links.push({ src: g, dst: leaf, bandwidth_gbps: rdmaBw, latency_ns: 500, link_class: "rdma" });
+          }
         }
       }
-      const spine1 = nextSw++;
-      const spine2 = nextSw++;
-      switches.push(spine1, spine2);
+      const spineIds = [];
+      for (let s = 0; s < numSpines; s++) {
+        const sp = nextSw++;
+        switches.push(sp);
+        spineIds.push(sp);
+      }
       for (const leaf of leafIds) {
-        links.push({ src: leaf, dst: spine1, bandwidth_gbps: 200, latency_ns: 500, link_class: "rdma" });
-        links.push({ src: leaf, dst: spine2, bandwidth_gbps: 200, latency_ns: 500, link_class: "rdma" });
+        for (const sp of spineIds) {
+          links.push({ src: leaf, dst: sp, bandwidth_gbps: uplinkBw, latency_ns: 500, link_class: "rdma" });
+        }
       }
     }
 
@@ -458,7 +649,7 @@
       packet_payload_size: 1000,
       host_dispatch_latency_ns: 0,
       dump_routes: true,
-      config: { CC_MODE: 1, HEADROOM_FACTOR: 3, ENABLE_NETWORK_MONITOR: 1 },
+      config: { CC_MODE: 1, HEADROOM_FACTOR: 3, ENABLE_NETWORK_MONITOR: 1, ENABLE_COMM_TRACE: 2 },
     };
   }
 
@@ -475,6 +666,64 @@
     }
   }
 
+  function placeSwitchRowNonOverlapping(ids, y, links, pos, svgW, minGap) {
+    if (!ids.length) return;
+    const items = ids.map((id, i) => {
+      const nbrXs = [];
+      for (const l of links) {
+        const s = Number(l.src), d = Number(l.dst);
+        if (s === id && pos.has(d)) nbrXs.push(pos.get(d).x);
+        else if (d === id && pos.has(s)) nbrXs.push(pos.get(s).x);
+      }
+      const target = nbrXs.length
+        ? nbrXs.reduce((a, b) => a + b, 0) / nbrXs.length
+        : ((i + 1) * svgW) / (ids.length + 1);
+      return { id, target };
+    });
+    items.sort((a, b) => a.target - b.target || a.id - b.id);
+
+    // Pool-adjacent-violators: merge colliding clusters and center each cluster on its mean target
+    const blocks = [];
+    for (const it of items) {
+      blocks.push({ items: [it], sumTarget: it.target, center: it.target });
+      while (blocks.length >= 2) {
+        const b2 = blocks[blocks.length - 1];
+        const b1 = blocks[blocks.length - 2];
+        const b1Right = b1.center + ((b1.items.length - 1) * minGap) / 2;
+        const b2Left = b2.center - ((b2.items.length - 1) * minGap) / 2;
+        if (b2Left - b1Right < minGap - 1e-6) {
+          blocks.pop();
+          b1.items.push(...b2.items);
+          b1.sumTarget += b2.sumTarget;
+          b1.center = b1.sumTarget / b1.items.length;
+        } else {
+          break;
+        }
+      }
+    }
+
+    const xs = [];
+    for (const b of blocks) {
+      const start = b.center - ((b.items.length - 1) * minGap) / 2;
+      for (let k = 0; k < b.items.length; k++) {
+        xs.push(start + k * minGap);
+      }
+    }
+    const pad = 48;
+    const maxX = Math.max(pad, svgW - pad);
+    if (xs[0] < pad) {
+      const shift = pad - xs[0];
+      for (let i = 0; i < xs.length; i++) xs[i] += shift;
+    }
+    if (xs[xs.length - 1] > maxX) {
+      const shift = xs[xs.length - 1] - maxX;
+      for (let i = 0; i < xs.length; i++) xs[i] -= shift;
+    }
+    for (let i = 0; i < items.length; i++) {
+      pos.set(items[i].id, { x: Math.max(pad, Math.min(maxX, xs[i])), y });
+    }
+  }
+
   function renderTopologyGraphInto(wrap, statsEl, onEdgeClick) {
     if (!wrap) return;
 
@@ -484,9 +733,10 @@
     const switches = Array.isArray(ns3.switches) ? ns3.switches.map(Number) : [];
     const switchSet = new Set(switches);
 
-    // Build GPU -> Node ownership from cluster.nodes
+    // Build GPU -> Physical Host boxes (split logical nodes > 8 GPUs into 8-GPU NVSwitch domains)
     const nodeGroups = [];
     let gpuCursor = 0;
+    let hostCursor = 0;
     for (let ni = 0; ni < (c.nodes || []).length; ni++) {
       const node = c.nodes[ni];
       const gpus = [];
@@ -494,7 +744,17 @@
         const cnt = Math.max(1, Number(inst.num_npus || (inst.tp_size || 1) * (inst.pp_size || 1)));
         for (let k = 0; k < cnt; k++) gpus.push(gpuCursor++);
       }
-      nodeGroups.push({ nodeIdx: ni, gpus });
+      if (gpus.length > MAX_GPUS_PER_NVSWITCH) {
+        for (let i = 0; i < gpus.length; i += MAX_GPUS_PER_NVSWITCH) {
+          nodeGroups.push({
+            label: `主机 ${hostCursor++}（逻辑节点 ${ni}）`,
+            gpus: gpus.slice(i, i + MAX_GPUS_PER_NVSWITCH),
+          });
+        }
+      } else {
+        nodeGroups.push({ label: `节点 ${ni}`, gpus });
+        hostCursor++;
+      }
     }
     const totalGpus = gpuCursor;
 
@@ -524,18 +784,21 @@
       return;
     }
 
-    // Classify switches into tiers: nvlink switches, leaf switches (connected to GPUs), spine switches (only connected to switches)
+    // Classify switches into tiers: nvlink switches, supernode switches, leaf switches (connected to GPUs), spine switches (only connected to switches)
     const nvSwitches = [];
+    const supernodeSwitches = [];
     const leafSwitches = [];
     const spineSwitches = [];
     for (const sw of switches) {
       const adj = links.filter((l) => Number(l.src) === sw || Number(l.dst) === sw);
       const hasNv = adj.some((l) => l.link_class === "nvlink");
+      const hasSuper = adj.some((l) => l.link_class === "supernode");
       const touchesGpu = adj.some((l) => {
         const other = Number(l.src) === sw ? Number(l.dst) : Number(l.src);
         return !switchSet.has(other);
       });
       if (hasNv) nvSwitches.push(sw);
+      else if (hasSuper) supernodeSwitches.push(sw);
       else if (touchesGpu) leafSwitches.push(sw);
       else spineSwitches.push(sw);
     }
@@ -549,11 +812,13 @@
     const pos = new Map(); // id -> {x, y}
     const nodeBoxes = [];
 
+    const hasRdmaTier = leafSwitches.length > 0 || spineSwitches.length > 0;
     const ySpine = 42;
     const yLeaf = spineSwitches.length ? 126 : 56;
-    const yNv = nvSwitches.length ? (leafSwitches.length ? 212 : 126) : yLeaf;
-    const yGpu = (nvSwitches.length || leafSwitches.length || spineSwitches.length) ? (yNv + 96) : 96;
-    const svgH = yGpu + 58;
+    const yGpu = hasRdmaTier ? ((leafSwitches.length ? yLeaf : ySpine) + 104) : 68;
+    const yNv = yGpu + 96;
+    const ySuper = nvSwitches.length ? (yNv + 68) : (yGpu + 96);
+    const svgH = supernodeSwitches.length ? (ySuper + 44) : nvSwitches.length ? (yNv + 44) : (yGpu + 58);
 
     for (const grp of nodeGroups) {
       const startX = curX;
@@ -561,43 +826,24 @@
         pos.set(gid, { x: curX + nodePad + idx * gpuGap, y: yGpu });
       });
       const width = Math.max(1, grp.gpus.length - 1) * gpuGap + nodePad * 2;
-      nodeBoxes.push({ nodeIdx: grp.nodeIdx, x: startX - 10, y: yGpu - 26, w: width + 20, h: 68 });
+      nodeBoxes.push({ label: grp.label, x: startX - 10, y: yGpu - 26, w: width + 20, h: 68 });
       curX += width + nodeGap;
     }
     const naturalW = curX - nodeGap + marginX;
-    const svgW = Math.max(420, naturalW);
-
-    function placeRow(ids, y) {
-      if (!ids.length) return;
-      // Place each switch at the average X of its already-placed neighbors (or evenly spaced)
-      const placed = ids.map((id, i) => {
-        const nbrXs = [];
-        for (const l of links) {
-          const s = Number(l.src), d = Number(l.dst);
-          if (s === id && pos.has(d)) nbrXs.push(pos.get(d).x);
-          else if (d === id && pos.has(s)) nbrXs.push(pos.get(s).x);
-        }
-        const avg = nbrXs.length ? nbrXs.reduce((a, b) => a + b, 0) / nbrXs.length : ((i + 1) * svgW) / (ids.length + 1);
-        return { id, x: avg };
-      });
-      // Avoid exact X overlap when multiple switches share the same neighbors
-      placed.sort((a, b) => a.x - b.x || a.id - b.id);
-      const minGap = 96;
-      for (let i = 1; i < placed.length; i++) {
-        if (placed[i].x - placed[i - 1].x < minGap) {
-          const mid = (placed[i].x + placed[i - 1].x) / 2;
-          placed[i - 1].x = mid - minGap / 2;
-          placed[i].x = mid + minGap / 2;
-        }
-      }
-      for (const p of placed) {
-        pos.set(p.id, { x: Math.max(46, Math.min(svgW - 46, p.x)), y });
-      }
+    const swMinGap = supernodeSwitches.length ? 104 : 92;
+    const maxSwRow = Math.max(nvSwitches.length, supernodeSwitches.length, leafSwitches.length, spineSwitches.length);
+    const swRowW = maxSwRow > 0 ? ((maxSwRow - 1) * swMinGap + 120) : 0;
+    const svgW = Math.max(420, naturalW, swRowW);
+    if (svgW > naturalW) {
+      const shiftX = (svgW - naturalW) / 2;
+      for (const p of pos.values()) p.x += shiftX;
+      for (const nb of nodeBoxes) nb.x += shiftX;
     }
 
-    placeRow(nvSwitches, yNv);
-    placeRow(leafSwitches, yLeaf);
-    placeRow(spineSwitches, ySpine);
+    placeSwitchRowNonOverlapping(nvSwitches, yNv, links, pos, svgW, swMinGap);
+    placeSwitchRowNonOverlapping(supernodeSwitches, ySuper, links, pos, svgW, swMinGap);
+    placeSwitchRowNonOverlapping(leafSwitches, yLeaf, links, pos, svgW, swMinGap);
+    placeSwitchRowNonOverlapping(spineSwitches, ySpine, links, pos, svgW, swMinGap);
 
     const colorFor = (cls) => {
       if (cls === "nvlink") return "#2ecc71";
@@ -611,7 +857,7 @@
     for (const nb of nodeBoxes) {
       svgParts.push(
         `<rect x="${nb.x}" y="${nb.y}" width="${nb.w}" height="${nb.h}" rx="8" fill="var(--row-hover)" stroke="var(--border)" stroke-dasharray="4 3" />`,
-        `<text x="${nb.x + 8}" y="${nb.y + nb.h - 6}" fill="var(--muted)" font-size="11">节点 ${nb.nodeIdx}</text>`
+        `<text x="${nb.x + 8}" y="${nb.y + nb.h - 6}" fill="var(--muted)" font-size="11">${escapeHtml(nb.label)}</text>`
       );
     }
 
@@ -652,11 +898,13 @@
       const p = pos.get(sw);
       if (!p) continue;
       const isNv = nvSwitches.includes(sw);
+      const isSuper = supernodeSwitches.includes(sw);
       const isSpine = spineSwitches.includes(sw);
-      const label = isNv ? `NVSw ${sw}` : isSpine ? `Spine ${sw}` : `Leaf ${sw}`;
-      const border = isNv ? "#2ecc71" : "#4f8cff";
+      const label = isNv ? `NVSw ${sw}` : isSuper ? `Supernode ${sw}` : isSpine ? `Spine ${sw}` : `Leaf ${sw}`;
+      const border = isNv ? "#2ecc71" : isSuper ? "#a78bfa" : "#4f8cff";
+      const boxW = isSuper ? 92 : 68;
       svgParts.push(
-        `<rect x="${p.x - 34}" y="${p.y - 13}" width="68" height="26" rx="5" fill="var(--surface)" stroke="${border}" stroke-width="1.4" />`,
+        `<rect x="${p.x - boxW / 2}" y="${p.y - 13}" width="${boxW}" height="26" rx="5" fill="var(--surface)" stroke="${border}" stroke-width="1.4" />`,
         `<text x="${p.x}" y="${p.y + 4}" text-anchor="middle" fill="var(--text)" font-size="11" font-weight="600">${label}</text>`
       );
     }
@@ -774,11 +1022,30 @@
     $("#ns3-cc-mode").value = cfg.CC_MODE != null ? String(cfg.CC_MODE) : "";
     $("#ns3-headroom").value = cfg.HEADROOM_FACTOR ?? "";
     $("#ns3-enable-trace").value = cfg.ENABLE_TRACE != null ? String(cfg.ENABLE_TRACE) : "";
+    $("#ns3-comm-trace").value = cfg.ENABLE_COMM_TRACE != null ? String(cfg.ENABLE_COMM_TRACE) : "";
     $("#ns3-host-delay").value = ns3.host_dispatch_latency_ns ?? "";
     $("#ns3-switches").value = Array.isArray(ns3.switches) ? ns3.switches.join(", ") : "";
     $("#ns3-max-subflows").value = ns3.max_subflows ?? "";
     $("#ns3-pxn").value = ns3.pxn ?? "";
     $("#ns3-pxn-chunk").value = ns3.pxn_chunk ?? "";
+    const ncclSel = $("#ns3-nccl");
+    if (ncclSel) {
+      const nc = ns3.nccl;
+      if (!nc) {
+        ncclSel.value = "";
+      } else if (nc === true || typeof nc !== "object" || nc.algo == null || nc.algo === "auto") {
+        ncclSel.value = "auto";
+      } else if (Array.isArray(nc.algo)) {
+        const hasTree = nc.algo.includes("tree");
+        const hasNvls = nc.algo.includes("nvls_tree");
+        if (hasNvls && !hasTree) ncclSel.value = "nvls_tree";
+        else if (hasTree && !hasNvls) ncclSel.value = "tree";
+        else if (nc.algo.length === 1 && nc.algo[0] === "ring") ncclSel.value = "ring";
+        else ncclSel.value = "auto";
+      } else {
+        ncclSel.value = "auto";
+      }
+    }
     $("#ns3-payload").value = ns3.packet_payload_size ?? "";
     $("#ns3-dump-routes").value = ns3.dump_routes === true ? "true" : ns3.dump_routes === false ? "false" : "";
     $("#ns3-html-report").value = String(Boolean(state.spec.ns3_html_report));
@@ -823,6 +1090,7 @@
       tbody.appendChild(tr);
     });
     renderTopologyGraph();
+    updateAutogenRatioHint();
   }
 
   // --- Fault Injection ---
@@ -1219,7 +1487,7 @@
       const res = await api("/api/command", { method: "POST", body: JSON.stringify(state.spec) });
       $("#cmd-preview").textContent = res.shell;
     } catch (err) {
-      $("#cmd-preview").textContent = `# Error: ${err.message}`;
+      $("#cmd-preview").textContent = `# 生成命令失败：${err.message}`;
     }
   }
 
@@ -1237,10 +1505,10 @@
     if (Number.isNaN(t0)) return "—";
     const t1 = endIso ? Date.parse(endIso) : Date.now();
     if (Number.isNaN(t1)) return "—";
-    const sec = Math.max(0, (t1 - t0) / 1000);
-    if (sec < 60) return `${sec.toFixed(1)}s`;
-    const m = Math.floor(sec / 60);
-    const s = Math.floor(sec % 60);
+    const totalSec = Math.max(0, Math.floor((t1 - t0) / 1000));
+    if (totalSec < 60) return `${totalSec}s`;
+    const m = Math.floor(totalSec / 60);
+    const s = totalSec % 60;
     if (m < 60) return `${m}m ${s}s`;
     const h = Math.floor(m / 60);
     return `${h}h ${m % 60}m ${s}s`;
@@ -1275,7 +1543,7 @@
           if (autoOpen) {
             window.open(`/api/runs/${encodeURIComponent(runId)}/files/${encodeURIComponent(msg.report)}`, "_blank");
           }
-          refreshRuns();
+          refreshRuns({ afterMutation: true });
           if (state.selectedRunId === runId) selectRun(runId);
         } else {
           btnEl.textContent = origText;
@@ -1295,13 +1563,65 @@
   }
 
   // --- Runs & SSE Logs ---
-  async function refreshRuns() {
-    try {
-      const [runs, settings] = await Promise.all([api("/api/runs"), api("/api/settings")]);
-      $("#disk-usage").textContent = `webui_runs 占用：${formatBytes(settings.runs_disk_bytes)}`;
-      $("#max-concurrent").value = settings.max_concurrent;
+  let taskPollTimer = null;
+  let taskPollGeneration = 0;
 
+  function updateTaskPolling({ refreshNow = false } = {}) {
+    clearTimeout(taskPollTimer);
+    const generation = ++taskPollGeneration;
+    const tab = state.activeTab;
+    if (document.hidden || (tab !== "runs" && tab !== "profiler")) return;
+
+    const schedule = () => {
+      if (generation !== taskPollGeneration || document.hidden) return;
+      const count = tab === "runs" ? state.activeRunCount : profState.lastActiveCount;
+      taskPollTimer = setTimeout(refresh, count > 0 ? ACTIVE_POLL_MS : IDLE_POLL_MS);
+    };
+    const refresh = async () => {
+      if (generation !== taskPollGeneration || document.hidden) return;
+      await (tab === "runs" ? refreshRuns() : refreshProfilerJobs());
+      schedule();
+    };
+    if (refreshNow) refresh();
+    else schedule();
+  }
+
+  // Join pending list reads on tab switches and polling. Mutations need a fresh
+  // read even if the previous request was sent before the mutation completed.
+  function coalesceListRefresh(load) {
+    let pending = null;
+    let followUp = null;
+    const start = () => {
+      pending = load().finally(() => { pending = null; });
+      return pending;
+    };
+    return ({ afterMutation = false } = {}) => {
+      if (!pending) return start();
+      if (!afterMutation) return followUp || pending;
+      if (!followUp) {
+        followUp = pending.then(() => {
+          followUp = null;
+          return start();
+        });
+      }
+      return followUp;
+    };
+  }
+
+  const refreshRuns = coalesceListRefresh(loadRuns);
+
+  function renderRunSettings(settings) {
+    $("#max-concurrent").value = settings.max_concurrent;
+    $("#disk-usage").textContent = `webui_runs 占用：${formatBytes(settings.runs_disk_bytes)}`;
+  }
+
+  async function loadRuns() {
+    try {
+      const runs = await api("/api/runs");
       const activeCount = runs.filter((r) => r.status === "running" || r.status === "queued").length;
+      const countChanged = activeCount !== state.activeRunCount;
+      state.activeRunCount = activeCount;
+      if (countChanged && state.activeTab === "runs") updateTaskPolling();
       const badge = $("#running-badge");
       badge.textContent = String(activeCount);
       badge.classList.toggle("hidden", activeCount === 0);
@@ -1318,11 +1638,14 @@
         const errHint = (r.status === "failed" && r.error)
           ? `<br/><small style="color:var(--err);white-space:normal;display:inline-block;max-width:260px" title="${escapeHtml(r.error)}">${escapeHtml(r.error.length > 60 ? r.error.slice(0, 60) + "…" : r.error)}</small>`
           : "";
+        const runningAttr = (r.status === "running" && r.started_at)
+          ? ` data-running-start="${escapeHtml(r.started_at)}"`
+          : "";
         const tr = document.createElement("tr");
         tr.innerHTML = `
           <td><strong>${escapeHtml(r.name)}</strong><br/><small class="muted">${escapeHtml(r.run_id)}</small></td>
           <td><span class="pill ${pillCls}">${escapeHtml(statusLabel)}</span>${errHint}</td>
-          <td><strong>${escapeHtml(durStr)}</strong>${startStr ? `<br/><small class="muted">${escapeHtml(startStr)}</small>` : ""}</td>
+          <td><strong${runningAttr}>${escapeHtml(durStr)}</strong>${startStr ? `<br/><small class="muted">${escapeHtml(startStr)}</small>` : ""}</td>
           <td>${escapeHtml(r.backend)}</td>
           <td>${escapeHtml((r.models || []).join(", "))}</td>
           <td class="actions">
@@ -1346,7 +1669,7 @@
             retryBtn.disabled = true;
             try {
               const res = await api(`/api/runs/${r.run_id}/retry`, { method: "POST" });
-              await refreshRuns();
+              await refreshRuns({ afterMutation: true });
               await selectRun(res.run_id);
             } catch (err) {
               alert(`重试失败：${err.message}`);
@@ -1363,14 +1686,14 @@
         if (cancelBtn) {
           cancelBtn.addEventListener("click", async () => {
             await api(`/api/runs/${r.run_id}/cancel`, { method: "POST" });
-            refreshRuns();
+            refreshRuns({ afterMutation: true });
           });
         }
         tr.querySelector('[data-a="del"]').addEventListener("click", async () => {
           if (!confirm(`确定删除任务 ${r.run_id} 及其所有产物吗？`)) return;
           await api(`/api/runs/${r.run_id}`, { method: "DELETE" });
           if (state.selectedRunId === r.run_id) state.selectedRunId = null;
-          refreshRuns();
+          refreshRuns({ afterMutation: true });
         });
         tbody.appendChild(tr);
       }
@@ -1399,7 +1722,7 @@
         btnRetry.disabled = true;
         try {
           const res = await api(`/api/runs/${runId}/retry`, { method: "POST" });
-          await refreshRuns();
+          await refreshRuns({ afterMutation: true });
           await selectRun(res.run_id);
         } catch (err) {
           alert(`重试失败：${err.message}`);
@@ -1477,10 +1800,6 @@
         blocks.push(`<div class="kpi-grid">${kpis.map(([l, v]) =>
           `<div class="kpi-card"><div class="kpi-label">${escapeHtml(l)}</div><div class="kpi-val">${escapeHtml(v)}</div></div>`
         ).join("")}</div>`);
-      }
-
-      if (ss.kv_init && ss.kv_init.length) {
-        blocks.push(`<p class="muted" style="margin:4px 0 8px"><strong>KV Cache 容量：</strong>${ss.kv_init.map((k) => `实例[${escapeHtml(k.instance)}] ${escapeHtml(k.detail)}`).join("；")}</p>`);
       }
 
       const instEntries = Object.entries(ss.instances || {});
@@ -1580,18 +1899,14 @@
       `<div><a href="/api/runs/${encodeURIComponent(runId)}/files/${encodeURIComponent(f.path)}" target="_blank" style="color:var(--accent)">${escapeHtml(f.path)}</a> <span class="muted">(${formatBytes(f.size_bytes)})</span></div>`
     ).join("");
 
-    // Communication topology timeline playback
-    const hasNs3Comm = detail.backend === "ns3" && files.some((f) =>
-      f.path === "ns3/output/port_bandwidth.csv" || f.path === "ns3/output/fct.txt"
+    // Communication topology visualization (per-collective & flow trace)
+    const hasCommTrace = detail.backend === "ns3" && (
+      files.some((f) => f.path === "comm_trace.sqlite") ||
+      (files.some((f) => f.path === "ns3/output/comm_collectives.csv") &&
+       files.some((f) => f.path === "ns3/output/comm_messages.csv"))
     );
-    if (hasNs3Comm) {
-      loadCommTimeline(runId).catch((err) => {
-        const box = $("#detail-comm-viz");
-        if (box) {
-          box.classList.remove("hidden");
-          box.innerHTML = `<div class="muted">通信拓扑时序加载失败：${escapeHtml(err.message)}</div>`;
-        }
-      });
+    if (hasCommTrace) {
+      initRunCommViz(runId);
     } else {
       stopCommPlayback();
       const box = $("#detail-comm-viz");
@@ -1604,16 +1919,58 @@
     startLogStream(runId);
   }
 
-  // --- Communication Topology Timeline Playback ---
+  // --- Communication Topology Visualization Root (Per-Collective & Flow Trace) ---
+  function initRunCommViz(runId) {
+    stopCommPlayback();
+    cancelCollectiveDetail();
+    const ct = state.commTrace;
+    ct.runId = runId;
+    ct.hasCommTrace = true;
+    ct.mode = "collectives";
+    ct.overview = null;
+    ct.layout = null;
+    ct.framesData = null;
+    ct.framesRequest = null;
+    ct.frameIdx = 0;
+    ct.currentCollId = null;
+    ct.detail = null;
+    ct.activeStepKey = "ALL";
+    ct.microCursorNs = null;
+    ct.selectedSfId = null;
+    ct.filters = { iteration: "", domain: "ALL", commType: "ALL", faultOnly: false, query: "", offset: 0, limit: 400 };
+
+    const box = $("#detail-comm-viz");
+    if (!box) return;
+    box.classList.remove("hidden");
+    box.innerHTML = `
+      <div class="comm-mode-tabs" id="comm-mode-tabs">
+        <button class="comm-mode-tab active" data-cmode="collectives">逐次集合通信 &amp; 暂停逐流检视</button>
+      </div>
+      <div id="comm-viz-body"></div>
+    `;
+    loadCommTraceOverview(ct.runId).catch((err) => {
+      const body = $("#comm-viz-body");
+      if (body) body.innerHTML = `<div class="muted">逐次集合通信数据加载失败：${escapeHtml(err.message)}</div>`;
+    });
+  }
+
   function stopCommPlayback() {
-    const cv = state.commViz;
-    cv.playing = false;
-    if (cv.timer) {
-      clearInterval(cv.timer);
-      cv.timer = null;
+    const ct = state.commTrace;
+    ct.collPlaying = false;
+    if (ct.collTimer) {
+      clearInterval(ct.collTimer);
+      ct.collTimer = null;
     }
-    const btn = $("#comm-btn-play");
-    if (btn) btn.textContent = "▶ 播放";
+    const cbtn = $("#ct-btn-play-colls");
+    if (cbtn) cbtn.textContent = "▶ 播放逐集合通信";
+
+    ct.stepPlaying = false;
+    if (ct.stepTimer) {
+      clearInterval(ct.stepTimer);
+      ct.stepTimer = null;
+    }
+    const sbtn = $("#ct-btn-play-steps");
+    if (sbtn) sbtn.textContent = "▶ 逐步回放顺序";
   }
 
   function formatNs(ns) {
@@ -1635,16 +1992,19 @@
     const nodeGroups = Array.isArray(topology.nodes) ? topology.nodes : [];
 
     const nvSwitches = [];
+    const supernodeSwitches = [];
     const leafSwitches = [];
     const spineSwitches = [];
     for (const sw of switches) {
       const adj = links.filter((l) => Number(l.src) === sw || Number(l.dst) === sw);
       const hasNv = adj.some((l) => l.link_class === "nvlink");
+      const hasSuper = adj.some((l) => l.link_class === "supernode");
       const touchesGpu = adj.some((l) => {
         const other = Number(l.src) === sw ? Number(l.dst) : Number(l.src);
         return !switchSet.has(other);
       });
       if (hasNv) nvSwitches.push(sw);
+      else if (hasSuper) supernodeSwitches.push(sw);
       else if (touchesGpu) leafSwitches.push(sw);
       else spineSwitches.push(sw);
     }
@@ -1657,11 +2017,13 @@
     const pos = new Map();
     const nodeBoxes = [];
 
+    const hasRdmaTier = leafSwitches.length > 0 || spineSwitches.length > 0;
     const ySpine = 44;
     const yLeaf = spineSwitches.length ? 132 : 58;
-    const yNv = nvSwitches.length ? (leafSwitches.length ? 222 : 132) : yLeaf;
-    const yGpu = (nvSwitches.length || leafSwitches.length || spineSwitches.length) ? (yNv + 100) : 96;
-    const svgH = yGpu + 62;
+    const yGpu = hasRdmaTier ? ((leafSwitches.length ? yLeaf : ySpine) + 108) : 72;
+    const yNv = yGpu + 100;
+    const ySuper = nvSwitches.length ? (yNv + 72) : (yGpu + 100);
+    const svgH = supernodeSwitches.length ? (ySuper + 48) : nvSwitches.length ? (yNv + 48) : (yGpu + 62);
 
     for (const grp of nodeGroups) {
       const gpus = grp.gpus || [];
@@ -1670,41 +2032,31 @@
         pos.set(Number(gid), { x: curX + nodePad + idx * gpuGap, y: yGpu });
       });
       const width = Math.max(1, gpus.length - 1) * gpuGap + nodePad * 2;
-      nodeBoxes.push({ nodeIdx: grp.node_idx, x: startX - 10, y: yGpu - 28, w: width + 20, h: 72 });
+      nodeBoxes.push({
+        nodeIdx: grp.node_idx,
+        label: grp.label || `节点 ${grp.node_idx}`,
+        x: startX - 10,
+        y: yGpu - 28,
+        w: width + 20,
+        h: 72,
+      });
       curX += width + nodeGap;
     }
     const naturalW = curX - nodeGap + marginX;
-    const svgW = Math.max(460, naturalW);
-
-    function placeRow(ids, y) {
-      if (!ids.length) return;
-      const placed = ids.map((id, i) => {
-        const nbrXs = [];
-        for (const l of links) {
-          const s = Number(l.src), d = Number(l.dst);
-          if (s === id && pos.has(d)) nbrXs.push(pos.get(d).x);
-          else if (d === id && pos.has(s)) nbrXs.push(pos.get(s).x);
-        }
-        const avg = nbrXs.length ? nbrXs.reduce((a, b) => a + b, 0) / nbrXs.length : ((i + 1) * svgW) / (ids.length + 1);
-        return { id, x: avg };
-      });
-      placed.sort((a, b) => a.x - b.x || a.id - b.id);
-      const minGap = 104;
-      for (let i = 1; i < placed.length; i++) {
-        if (placed[i].x - placed[i - 1].x < minGap) {
-          const mid = (placed[i].x + placed[i - 1].x) / 2;
-          placed[i - 1].x = mid - minGap / 2;
-          placed[i].x = mid + minGap / 2;
-        }
-      }
-      for (const p of placed) {
-        pos.set(p.id, { x: Math.max(50, Math.min(svgW - 50, p.x)), y });
-      }
+    const swMinGap = supernodeSwitches.length ? 106 : 96;
+    const maxSwRow = Math.max(nvSwitches.length, supernodeSwitches.length, leafSwitches.length, spineSwitches.length);
+    const swRowW = maxSwRow > 0 ? ((maxSwRow - 1) * swMinGap + 124) : 0;
+    const svgW = Math.max(460, naturalW, swRowW);
+    if (svgW > naturalW) {
+      const shiftX = (svgW - naturalW) / 2;
+      for (const p of pos.values()) p.x += shiftX;
+      for (const nb of nodeBoxes) nb.x += shiftX;
     }
 
-    placeRow(nvSwitches, yNv);
-    placeRow(leafSwitches, yLeaf);
-    placeRow(spineSwitches, ySpine);
+    placeSwitchRowNonOverlapping(nvSwitches, yNv, links, pos, svgW, swMinGap);
+    placeSwitchRowNonOverlapping(supernodeSwitches, ySuper, links, pos, svgW, swMinGap);
+    placeSwitchRowNonOverlapping(leafSwitches, yLeaf, links, pos, svgW, swMinGap);
+    placeSwitchRowNonOverlapping(spineSwitches, ySpine, links, pos, svgW, swMinGap);
 
     return {
       svgW,
@@ -1714,6 +2066,7 @@
       switches,
       switchSet,
       nvSwitches,
+      supernodeSwitches,
       leafSwitches,
       spineSwitches,
       links,
@@ -1721,494 +2074,963 @@
     };
   }
 
-  async function loadCommTimeline(runId, opts = {}) {
+  // --- Per-Collective Evolution Theater & Paused Per-Flow Inspector ---
+  async function loadCommTraceOverview(runId, opts = {}) {
     stopCommPlayback();
-    const box = $("#detail-comm-viz");
-    if (!box) return;
-    box.classList.remove("hidden");
-    box.innerHTML = `<div class="muted" style="padding:12px 4px">正在加载通信拓扑时序数据...</div>`;
+    const ct = state.commTrace;
+    const body = $("#comm-viz-body");
+    if (!body) return;
+    body.innerHTML = `<div class="muted" role="status" style="padding:14px 4px">正在加载通信追踪。首次打开时需要建立索引，大型仿真可能需要较长时间。</div>`;
 
+    const overview = await api(`/api/runs/${encodeURIComponent(runId)}/comm-trace/overview`);
+    if (state.selectedRunId !== runId || ct.mode !== "collectives") return;
+    if (!overview || !overview.available) {
+      body.innerHTML = `<div class="muted" style="padding:10px 4px">${escapeHtml(overview?.reason || "暂无逐次集合通信数据。")}</div>`;
+      return;
+    }
+    ct.overview = overview;
+    ct.layout = computeCommLayout(overview.topology);
+
+    // Default to first iteration when there are many iterations so the scrubber spans one full iteration cleanly
+    if (!opts.pausedAtNs && ct.filters.iteration === "" && (overview.iterations || []).length > 1 && overview.total_collectives > 400) {
+      const faultIter = (overview.iterations || []).find((it) => it.fault_count > 0);
+      ct.filters.iteration = String((faultIter || overview.iterations[0]).iteration);
+    }
+
+    renderCommTraceShell();
+
+    if (opts.pausedAtNs != null) {
+      const snap = await api(`/api/runs/${encodeURIComponent(runId)}/comm-trace/at?t_ns=${Math.round(opts.pausedAtNs)}`);
+      if (state.selectedRunId !== runId || ct.mode !== "collectives") return;
+      const first = (snap.collectives || [])[0];
+      if (first) {
+        ct.filters.iteration = String(first.iteration);
+        const iterSel = $("#ct-filter-iter");
+        if (iterSel) iterSel.value = ct.filters.iteration;
+        await loadCommTraceFrames(runId, { selectCollId: first.coll_id, snapshotId: snap.snapshot_id, pausedAtNs: opts.pausedAtNs });
+        return;
+      }
+    }
+    await loadCommTraceFrames(runId, {});
+  }
+
+  function renderCommTraceShell() {
+    const ct = state.commTrace;
+    const ov = ct.overview;
+    const body = $("#comm-viz-body");
+    if (!body || !ov) return;
+
+    const iterOpts = [
+      `<option value="">全部迭代 (${(ov.iterations || []).length})</option>`,
+      ...(ov.iterations || []).map((it) => {
+        const fTag = it.fault_count > 0 ? ` ⚡${it.fault_count}` : "";
+        return `<option value="${it.iteration}" ${ct.filters.iteration === String(it.iteration) ? "selected" : ""}>Iter ${it.iteration}${it.workload_id ? ` (${escapeHtml(it.workload_id)})` : ""} · ${it.count}次${fTag}</option>`;
+      }),
+    ].join("");
+
+    const domainOpts = ["ALL", ...(ov.by_domain || []).map((d) => d.domain)];
+    const typeOpts = ["ALL", ...(ov.by_type || []).map((t) => t.comm_type)];
+
+    const chips = [
+      `<span class="comm-viz-chip">集合通信总数 <strong>${(ov.total_collectives || 0).toLocaleString()}</strong></span>`,
+      `<span class="comm-viz-chip">具体流 (QP) 总数 <strong>${(ov.total_subflows || ov.total_messages || 0).toLocaleString()}</strong></span>`,
+      ov.fault_affected_collectives > 0
+        ? `<span class="comm-viz-chip" style="border-color:var(--err)">⚡ 受故障影响 <strong style="color:var(--err)">${ov.fault_affected_collectives.toLocaleString()}</strong> 次</span>`
+        : `<span class="comm-viz-chip">故障命中 <strong>0</strong></span>`,
+      ov.rerouted_collectives > 0
+        ? `<span class="comm-viz-chip" style="border-color:var(--warn)">↪ 中途重路由 <strong style="color:var(--warn)">${ov.rerouted_collectives}</strong> 次</span>`
+        : "",
+      ...(ov.by_domain || []).map((d) =>
+        `<span class="comm-viz-chip">${escapeHtml(d.domain)}: <strong>${d.count.toLocaleString()}</strong> 次 (${formatBytes(d.bytes)})</span>`
+      ),
+    ].filter(Boolean).join("");
+
+    body.innerHTML = `
+      <div class="comm-viz-summary">${chips}</div>
+
+      <div class="ct-filter-bar">
+        <select id="ct-filter-iter">${iterOpts}</select>
+        <select id="ct-filter-domain">
+          ${domainOpts.map((d) => `<option value="${escapeHtml(d)}" ${ct.filters.domain === d ? "selected" : ""}>${d === "ALL" ? "通信域：全部" : escapeHtml(d)}</option>`).join("")}
+        </select>
+        <select id="ct-filter-type">
+          ${typeOpts.map((t) => `<option value="${escapeHtml(t)}" ${ct.filters.commType === t ? "selected" : ""}>${t === "ALL" ? "原语：全部" : escapeHtml(t)}</option>`).join("")}
+        </select>
+        <input id="ct-search" type="search" placeholder="搜索层名/算子..." value="${escapeHtml(ct.filters.query)}" />
+        <label class="checkbox-inline"><input id="ct-fault-only" type="checkbox" ${ct.filters.faultOnly ? "checked" : ""} /> 仅显示受故障影响</label>
+        <span id="ct-list-count" class="muted" role="status" style="font-size:12px;margin-left:auto"></span>
+        <button id="ct-page-prev" class="btn btn-secondary btn-sm" disabled>上一页</button>
+        <button id="ct-page-next" class="btn btn-secondary btn-sm" disabled>下一页</button>
+      </div>
+
+      <div class="ct-theater">
+        <div class="comm-viz-controls" style="margin-top:0">
+          <button id="ct-btn-play-colls" class="btn btn-primary btn-sm">▶ 播放逐集合通信</button>
+          <button id="ct-btn-prev-frame" class="btn btn-secondary btn-sm" title="上一次集合通信">◀ 上一笔</button>
+          <button id="ct-btn-next-frame" class="btn btn-secondary btn-sm" title="下一次集合通信">下一笔 ▶</button>
+          <select id="ct-play-speed" title="逐集合通信播放速度">
+            <option value="1500" ${ct.playSpeedMs === 1500 ? "selected" : ""}>0.7 笔/s</option>
+            <option value="600" ${ct.playSpeedMs === 600 ? "selected" : ""}>1.6 笔/s</option>
+            <option value="320" ${ct.playSpeedMs === 320 ? "selected" : ""}>3 笔/s</option>
+            <option value="140" ${ct.playSpeedMs === 140 ? "selected" : ""}>7 笔/s</option>
+            <option value="65" ${ct.playSpeedMs === 65 ? "selected" : ""}>15 笔/s</option>
+          </select>
+          <button id="ct-btn-jump-fault" class="btn btn-secondary btn-sm hidden">⚡ 跳到故障集合通信</button>
+          <span id="ct-now-ticker" class="comm-viz-time"></span>
+        </div>
+
+        <div class="ct-scrubber-wrap" id="ct-scrubber-wrap" title="每一格代表一次集合通信：绿=TP · 蓝=DP/EP · 紫=PP · 红=受故障影响；点击或拖动切换并暂停查看该次集合通信的各流状态">
+          <div id="ct-scrubber-scroll" class="ct-scrubber-scroll" tabindex="0" aria-label="横向滚动集合通信时间轴">
+            <div id="ct-scrubber-track">
+              <div id="ct-scrubber-svg"></div>
+              <input id="ct-frame-scrubber" class="comm-scrubber" type="range" min="0" max="0" value="0" aria-label="当前集合通信" />
+            </div>
+          </div>
+        </div>
+
+        <div id="ct-theater-stage"></div>
+      </div>
+
+      <div id="ct-paused-panel"></div>
+    `;
+
+    const triggerReload = () => {
+      stopCommPlayback();
+      ct.filters.offset = 0;
+      loadCommTraceFrames(ct.runId, {});
+    };
+    $("#ct-filter-iter").addEventListener("change", (e) => { ct.filters.iteration = e.target.value; triggerReload(); });
+    $("#ct-filter-domain").addEventListener("change", (e) => { ct.filters.domain = e.target.value; triggerReload(); });
+    $("#ct-filter-type").addEventListener("change", (e) => { ct.filters.commType = e.target.value; triggerReload(); });
+    $("#ct-fault-only").addEventListener("change", (e) => { ct.filters.faultOnly = e.target.checked; triggerReload(); });
+    let searchT = null;
+    $("#ct-search").addEventListener("input", (e) => {
+      ct.filters.query = e.target.value;
+      clearTimeout(searchT);
+      searchT = setTimeout(triggerReload, 220);
+    });
+    const navigate = (direction) => {
+      if (ct.filters.iteration !== "") {
+        const iterations = ct.overview.iterations || [];
+        const current = iterations.findIndex((it) => String(it.iteration) === ct.filters.iteration);
+        const target = current >= 0 ? iterations[current + direction] : null;
+        if (target) {
+          ct.filters.iteration = String(target.iteration);
+          $("#ct-filter-iter").value = ct.filters.iteration;
+          triggerReload();
+        }
+        return;
+      }
+      const page = ct.framesData;
+      if (!page) return;
+      const offset = page.offset + direction * page.limit;
+      if (offset !== page.offset && offset >= 0 && offset < page.total) {
+        loadCommTraceFrames(ct.runId, { offset });
+      }
+    };
+    $("#ct-page-prev").addEventListener("click", () => navigate(-1));
+    $("#ct-page-next").addEventListener("click", () => navigate(1));
+
+    // Playback theater controls
+    $("#ct-btn-play-colls").addEventListener("click", () => {
+      const frames = ct.framesData?.frames || [];
+      if (!frames.length) return;
+      if (ct.collPlaying) {
+        pauseOnCurrentCollective();
+      } else {
+        startCollectivePlayback();
+      }
+    });
+    $("#ct-btn-prev-frame").addEventListener("click", () => {
+      const frames = ct.framesData?.frames || [];
+      if (!frames.length) return;
+      stopCommPlayback();
+      ct.frameIdx = Math.max(0, ct.frameIdx - 1);
+      pauseOnCurrentCollective();
+    });
+    $("#ct-btn-next-frame").addEventListener("click", () => {
+      const frames = ct.framesData?.frames || [];
+      if (!frames.length) return;
+      stopCommPlayback();
+      ct.frameIdx = Math.min(frames.length - 1, ct.frameIdx + 1);
+      pauseOnCurrentCollective();
+    });
+    $("#ct-play-speed").addEventListener("change", (e) => {
+      ct.playSpeedMs = Number(e.target.value) || 320;
+      if (ct.collPlaying) {
+        stopCommPlayback();
+        startCollectivePlayback();
+      }
+    });
+    $("#ct-frame-scrubber").addEventListener("input", (e) => {
+      const frames = ct.framesData?.frames || [];
+      if (!frames.length) return;
+      stopCommPlayback();
+      cancelCollectiveDetail();
+      ct.frameIdx = Math.max(0, Math.min(frames.length - 1, Number(e.target.value) || 0));
+      renderCollectivePlaybackFrame(ct.frameIdx);
+      $("#ct-paused-panel").textContent = "松开进度条后加载逐流详情。";
+    });
+    $("#ct-frame-scrubber").addEventListener("change", () => {
+      pauseOnCurrentCollective();
+    });
+    $("#ct-scrubber-svg").addEventListener("click", (ev) => {
+      const frames = ct.framesData?.frames || [];
+      if (!frames.length) return;
+      const rect = ev.currentTarget.getBoundingClientRect();
+      const frac = Math.max(0, Math.min(1, (ev.clientX - rect.left) / Math.max(1, rect.width)));
+      stopCommPlayback();
+      ct.frameIdx = Math.min(frames.length - 1, Math.floor(frac * frames.length));
+      pauseOnCurrentCollective();
+    });
+    $("#ct-btn-jump-fault").addEventListener("click", () => {
+      const frames = ct.framesData?.frames || [];
+      const fIdx = frames.findIndex((f, i) => i > ct.frameIdx && f.fault_affected);
+      const target = fIdx >= 0 ? fIdx : frames.findIndex((f) => f.fault_affected);
+      if (target >= 0) {
+        stopCommPlayback();
+        ct.frameIdx = target;
+        pauseOnCurrentCollective();
+      }
+    });
+  }
+
+  function startCollectivePlayback() {
+    const ct = state.commTrace;
+    const frames = ct.framesData?.frames || [];
+    if (!frames.length) return;
+    stopCommPlayback();
+    cancelCollectiveDetail();
+    if (ct.frameIdx >= frames.length - 1) ct.frameIdx = 0;
+    ct.collPlaying = true;
+    const btn = $("#ct-btn-play-colls");
+    if (btn) btn.textContent = "⏸ 暂停并检视流详情";
+    // During playback, show compact live hint below topology instead of heavy flow table thrash
+    const pausedPanel = $("#ct-paused-panel");
+    if (pausedPanel) {
+      pausedPanel.innerHTML = `<div class="ct-playing-hint">
+        <span>正在按集合通信顺序回放拓扑状态。点击 <strong>「⏸ 暂停并检视流详情」</strong> 或拖动上方进度条，可定格并展开当前集合通信的逐流详情。</span>
+        <button id="ct-hint-pause-btn" class="btn btn-primary btn-sm">⏸ 暂停并检视流状态</button>
+      </div>`;
+      const hbtn = $("#ct-hint-pause-btn");
+      if (hbtn) hbtn.addEventListener("click", () => pauseOnCurrentCollective());
+    }
+    renderCollectivePlaybackFrame(ct.frameIdx);
+    ct.collTimer = setInterval(() => {
+      if (!ct.collPlaying || !ct.framesData) return;
+      if (ct.frameIdx >= ct.framesData.frames.length - 1) {
+        pauseOnCurrentCollective();
+        return;
+      }
+      ct.frameIdx += 1;
+      renderCollectivePlaybackFrame(ct.frameIdx);
+    }, ct.playSpeedMs);
+  }
+
+  function pauseOnCurrentCollective(pausedAtNs = null) {
+    stopCommPlayback();
+    const ct = state.commTrace;
+    const frames = ct.framesData?.frames || [];
+    const fr = frames[ct.frameIdx];
+    if (!fr) return;
+    renderCollectivePlaybackFrame(ct.frameIdx);
+    loadCollectiveDetail(ct.runId, fr.coll_id, { pausedAtNs });
+  }
+
+  async function loadCommTraceFrames(runId, opts = {}) {
+    stopCommPlayback();
+    cancelCollectiveDetail();
+    const ct = state.commTrace;
+    const request = {};
+    ct.framesRequest = request;
+    const f = ct.filters;
+    const isIteration = f.iteration !== "";
     const params = new URLSearchParams();
-    params.set("bins", String(opts.bins || 240));
-    if (opts.startNs != null) params.set("start_ns", String(Math.round(opts.startNs)));
-    if (opts.endNs != null) params.set("end_ns", String(Math.round(opts.endNs)));
+    if (isIteration) {
+      params.set("iteration", f.iteration);
+      params.set("whole_iteration", "true");
+    }
+    if (f.domain && f.domain !== "ALL") params.set("domain", f.domain);
+    if (f.commType && f.commType !== "ALL") params.set("comm_type", f.commType);
+    if (f.faultOnly) params.set("fault_only", "true");
+    if (f.query) params.set("q", f.query);
+    params.set("limit", String(isIteration ? 600 : f.limit));
+    const offset = opts.offset ?? f.offset;
+    params.set("offset", String(offset));
 
-    const data = await api(`/api/runs/${encodeURIComponent(runId)}/comm-timeline?${params.toString()}`);
-    if (state.selectedRunId !== runId) return; // user switched run while loading
+    const cntEl = $("#ct-list-count");
+    const prevBtn = $("#ct-page-prev");
+    const nextBtn = $("#ct-page-next");
+    if (cntEl) cntEl.textContent = "正在加载回放窗口…";
+    if (prevBtn) {
+      prevBtn.textContent = isIteration ? "上一轮" : "上一页";
+      prevBtn.disabled = true;
+    }
+    if (nextBtn) {
+      nextBtn.textContent = isIteration ? "下一轮" : "下一页";
+      nextBtn.disabled = true;
+      nextBtn.title = "正在加载回放窗口";
+    }
 
-    if (!data || !data.available || !Array.isArray(data.frames) || data.frames.length === 0) {
-      box.innerHTML = `<div class="muted">${escapeHtml(data?.reason || "暂无通信时序数据。")}</div>`;
+    const updatePagination = (page) => {
+      if (isIteration) {
+        const iterations = ct.overview.iterations || [];
+        const current = iterations.findIndex((it) => String(it.iteration) === f.iteration);
+        if (prevBtn) prevBtn.disabled = current <= 0;
+        if (nextBtn) {
+          nextBtn.disabled = current < 0 || current >= iterations.length - 1;
+          nextBtn.title = nextBtn.disabled ? "已到最后一轮" : "切换到下一个迭代";
+        }
+        return;
+      }
+      if (prevBtn) prevBtn.disabled = !page || page.offset <= 0;
+      if (!nextBtn) return;
+      nextBtn.disabled = !page || page.offset + page.limit >= page.total;
+      nextBtn.title = nextBtn.disabled ? "当前筛选范围没有下一页" : "加载当前筛选范围的下一页";
+    };
+
+    const isCurrent = () => ct.framesRequest === request && state.selectedRunId === runId && ct.mode === "collectives";
+    const showError = (message) => {
+      if (cntEl) cntEl.textContent = message;
+      updatePagination(opts.offset != null ? ct.framesData : null);
+      const panel = $("#ct-paused-panel");
+      if (panel) panel.innerHTML = `<div class="ct-playing-hint" role="status">${escapeHtml(message)}</div>`;
+    };
+    let data;
+    try {
+      data = await api(`/api/runs/${encodeURIComponent(runId)}/comm-trace/frames?${params.toString()}`);
+    } catch (err) {
+      if (isCurrent()) showError(`回放窗口加载失败：${err.message}`);
+      return;
+    }
+    if (!isCurrent()) return;
+    if (!data?.available) {
+      showError(data?.reason || "暂无回放数据。");
+      return;
+    }
+    if (isIteration && !data.whole_iteration && data.frames.length < data.total) {
+      showError("当前后端尚不支持整轮回放，请在 WebUI 重启后重试。");
+      return;
+    }
+    stopCommPlayback();
+    ct.framesData = data;
+    f.offset = data.offset;
+    const frames = data.frames || [];
+
+    if (cntEl) {
+      const from = frames.length ? (data.offset + 1) : 0;
+      const to = Math.min(data.total, data.offset + frames.length);
+      cntEl.textContent = isIteration
+        ? `Iter ${f.iteration} · 当前筛选共 ${data.total.toLocaleString()} 次集合通信`
+        : `当前窗口 ${from}–${frames.length ? to : 0} / 共 ${data.total.toLocaleString()} 次集合通信`;
+    }
+    updatePagination(data);
+
+    const faultBtn = $("#ct-btn-jump-fault");
+    if (faultBtn) {
+      const fCount = frames.filter((x) => x.fault_affected).length;
+      faultBtn.classList.toggle("hidden", fCount === 0);
+      if (fCount > 0) faultBtn.textContent = `⚡ 跳到故障集合通信 (${fCount})`;
+    }
+
+    const scrubber = $("#ct-frame-scrubber");
+    if (scrubber) {
+      scrubber.min = "0";
+      scrubber.max = String(Math.max(0, frames.length - 1));
+    }
+
+    renderCollectiveScrubberSvg();
+
+    if (frames.length === 0) {
+      const stg = $("#ct-theater-stage");
+      if (stg) stg.innerHTML = `<div class="muted" style="padding:14px;text-align:center">当前过滤条件下无匹配的集合通信记录。</div>`;
+      const pp = $("#ct-paused-panel");
+      if (pp) pp.innerHTML = "";
       return;
     }
 
-    const cv = state.commViz;
-    cv.runId = runId;
-    cv.data = data;
-    cv.layout = computeCommLayout(data.topology);
-    cv.commFilter = opts.keepFilter ? cv.commFilter : "ALL";
-    cv.selectedFlowKey = null;
-    cv.windowRangeNs = data.window_range_ns;
-
-    // Pick initial frame: targetTs if specified, else first frame with activity
     let initIdx = 0;
-    if (opts.focusNs != null) {
-      initIdx = data.frames.findIndex((f) => f.t_end_ns >= opts.focusNs);
-      if (initIdx < 0) initIdx = data.frames.length - 1;
-    } else {
-      const firstActive = data.frames.findIndex((f) => f.links.length > 0 || f.flows.length > 0);
-      initIdx = firstActive >= 0 ? firstActive : 0;
+    if (opts.selectCollId != null && opts.snapshotId === data.snapshot_id) {
+      const found = frames.findIndex((fr) => fr.coll_id === opts.selectCollId);
+      if (found >= 0) initIdx = found;
     }
-    cv.frameIdx = initIdx;
-
-    renderCommVizShell();
-    renderCommFrame(cv.frameIdx);
+    ct.frameIdx = initIdx;
+    pauseOnCurrentCollective(opts.pausedAtNs);
   }
 
-  function renderCommVizShell() {
-    const box = $("#detail-comm-viz");
-    const cv = state.commViz;
-    const data = cv.data;
-    if (!box || !data) return;
-
-    const sum = data.summary || {};
-    const commTypes = Object.keys(sum.by_comm_type || {});
-    const filterOpts = ["ALL", ...commTypes];
-    const isZoomed = data.window_range_ns[0] > data.full_range_ns[0] || data.window_range_ns[1] < data.full_range_ns[1];
-
-    const faultJumpHtml = (data.fault_events || []).slice(0, 6).map((fe, idx) => {
-      const actLabel = fe.action === "inject" ? "⚡ 故障注入" : "✓ 故障恢复";
-      return `<button class="btn btn-secondary btn-sm" data-fault-jump="${idx}" title="${escapeHtml(`${fe.fault_id}: ${fe.kind} (${fe.src}↔${fe.dst})`)}">${actLabel} ${escapeHtml(fe.fault_id)} (${formatMsExact(fe.time_ns)})</button>`;
-    }).join("");
-
-    const summaryChips = [
-      `<span class="comm-viz-chip">总流数 <strong>${(sum.total_flows || 0).toLocaleString()}</strong></span>`,
-      `<span class="comm-viz-chip">总通信量 <strong>${formatBytes(sum.total_flow_bytes || 0)}</strong></span>`,
-      `<span class="comm-viz-chip">峰值总带宽 <strong>${(sum.peak_total_gbps || 0).toFixed(1)} Gbps</strong></span>`,
-      `<span class="comm-viz-chip">时间精度 <strong>${formatNs(data.bin_ns)}/帧</strong></span>`,
-      ...Object.entries(sum.by_comm_type || {}).map(([ct, info]) =>
-        `<span class="comm-viz-chip">${escapeHtml(ct)}: <strong>${formatBytes(info.bytes)}</strong> (${info.flows.toLocaleString()} 流)</span>`
-      ),
-    ].join("");
-
-    box.innerHTML = `
-      <div class="comm-viz-head">
-        <h4>
-          通信拓扑时序回放
-          <span class="pill pill-muted">${data.topology.gpus.length} GPU · ${data.topology.switches.length} 交换机 · ${data.topology.links.length} 链路</span>
-        </h4>
-        <div class="actions">
-          <div class="topo-legend">
-            <span class="legend-item"><i class="lg-dot lg-nvlink"></i>NVLink / TP</span>
-            <span class="legend-item"><i class="lg-dot lg-rdma"></i>RDMA / DP·EP</span>
-            <span class="legend-item"><i class="lg-dot lg-supernode"></i>Supernode / PP</span>
-            <span class="legend-item"><i class="lg-dot lg-fault"></i>活动故障</span>
-          </div>
-        </div>
-      </div>
-
-      <div class="comm-viz-summary">${summaryChips}</div>
-
-      <div class="comm-viz-controls">
-        <button id="comm-btn-play" class="btn btn-primary btn-sm">▶ 播放</button>
-        <button id="comm-btn-prev" class="btn btn-secondary btn-sm" title="上一帧">◀</button>
-        <button id="comm-btn-next" class="btn btn-secondary btn-sm" title="下一帧">▶</button>
-        <select id="comm-speed" title="播放速度">
-          <option value="420" ${cv.speedMs === 420 ? "selected" : ""}>0.5×</option>
-          <option value="180" ${cv.speedMs === 180 ? "selected" : ""}>1×</option>
-          <option value="85" ${cv.speedMs === 85 ? "selected" : ""}>2×</option>
-          <option value="35" ${cv.speedMs === 35 ? "selected" : ""}>4×</option>
-        </select>
-        <select id="comm-filter" title="按通信类型过滤">
-          ${filterOpts.map((opt) => `<option value="${escapeHtml(opt)}" ${cv.commFilter === opt ? "selected" : ""}>${opt === "ALL" ? "通信类型：全部" : `仅看 ${escapeHtml(opt)}`}</option>`).join("")}
-        </select>
-        <span id="comm-time-label" class="comm-viz-time"></span>
-        <button id="comm-btn-zoom-in" class="btn btn-secondary btn-sm" title="放大当前时间附近 4 倍分辨率">放大区间 (×4)</button>
-        ${isZoomed ? '<button id="comm-btn-zoom-reset" class="btn btn-secondary btn-sm">重置全时段</button>' : ""}
-        ${faultJumpHtml}
-      </div>
-
-      <div class="comm-spark-wrap" id="comm-spark-wrap" title="点击或拖动时间轴查看任意时刻的链路通信状态">
-        <div id="comm-spark-svg"></div>
-        <input id="comm-scrubber" class="comm-scrubber" type="range" min="0" max="${Math.max(0, data.frames.length - 1)}" value="${cv.frameIdx}" />
-      </div>
-
-      <div class="comm-viz-stage">
-        <div id="comm-topo-svg"></div>
-        <div id="comm-hover-bar" class="topo-hover-bar">悬停链路查看当前帧带宽与字节数；点击下方通信事件行可在拓扑中高亮其完整转发路径</div>
-      </div>
-
-      <div class="comm-events-wrap">
-        <table class="data-table">
-          <thead>
-            <tr>
-              <th>通信类型</th>
-              <th>源 → 目的</th>
-              <th>转发路径 (节点/交换机)</th>
-              <th>网络层级</th>
-              <th>流数</th>
-              <th>数据量</th>
-              <th>平均 FCT</th>
-              <th>最大 Slowdown</th>
-            </tr>
-          </thead>
-          <tbody id="comm-events-body"></tbody>
-        </table>
-      </div>
-    `;
-
-    // Build static traffic sparkline SVG
-    renderCommSparkline();
-
-    // Wire playback & scrubber controls
-    $("#comm-btn-play").addEventListener("click", () => {
-      if (cv.playing) {
-        stopCommPlayback();
-      } else {
-        if (cv.frameIdx >= cv.data.frames.length - 1) cv.frameIdx = 0;
-        cv.playing = true;
-        $("#comm-btn-play").textContent = "⏸ 暂停";
-        cv.timer = setInterval(() => {
-          if (!cv.data || cv.frameIdx >= cv.data.frames.length - 1) {
-            stopCommPlayback();
-            return;
-          }
-          cv.frameIdx += 1;
-          renderCommFrame(cv.frameIdx);
-        }, cv.speedMs);
-      }
-    });
-
-    $("#comm-btn-prev").addEventListener("click", () => {
-      stopCommPlayback();
-      cv.frameIdx = Math.max(0, cv.frameIdx - 1);
-      renderCommFrame(cv.frameIdx);
-    });
-    $("#comm-btn-next").addEventListener("click", () => {
-      stopCommPlayback();
-      cv.frameIdx = Math.min(cv.data.frames.length - 1, cv.frameIdx + 1);
-      renderCommFrame(cv.frameIdx);
-    });
-    $("#comm-speed").addEventListener("change", (e) => {
-      cv.speedMs = Number(e.target.value) || 180;
-      if (cv.playing) {
-        stopCommPlayback();
-        $("#comm-btn-play").click();
-      }
-    });
-    $("#comm-filter").addEventListener("change", (e) => {
-      cv.commFilter = e.target.value;
-      cv.selectedFlowKey = null;
-      renderCommFrame(cv.frameIdx);
-    });
-    $("#comm-scrubber").addEventListener("input", (e) => {
-      stopCommPlayback();
-      cv.frameIdx = Number(e.target.value) || 0;
-      renderCommFrame(cv.frameIdx);
-    });
-
-    // Click anywhere on sparkline to jump to that bin
-    const sparkWrap = $("#comm-spark-wrap");
-    sparkWrap.addEventListener("click", (ev) => {
-      if (ev.target.id === "comm-scrubber") return;
-      const rect = sparkWrap.getBoundingClientRect();
-      const frac = Math.max(0, Math.min(1, (ev.clientX - rect.left) / Math.max(1, rect.width)));
-      stopCommPlayback();
-      cv.frameIdx = Math.round(frac * (cv.data.frames.length - 1));
-      renderCommFrame(cv.frameIdx);
-    });
-
-    // Zoom in / reset
-    $("#comm-btn-zoom-in").addEventListener("click", () => {
-      const f = cv.data.frames[cv.frameIdx];
-      if (!f) return;
-      const mid = Math.round((f.t_ns + f.t_end_ns) / 2);
-      const curSpan = cv.data.window_range_ns[1] - cv.data.window_range_ns[0];
-      const half = Math.max(200_000, Math.round(curSpan / 8));
-      loadCommTimeline(cv.runId, {
-        startNs: Math.max(cv.data.full_range_ns[0], mid - half),
-        endNs: Math.min(cv.data.full_range_ns[1], mid + half),
-        focusNs: mid,
-        keepFilter: true,
-      });
-    });
-    const resetBtn = $("#comm-btn-zoom-reset");
-    if (resetBtn) {
-      resetBtn.addEventListener("click", () => {
-        loadCommTimeline(cv.runId, { keepFilter: true });
-      });
+  function renderCollectiveScrubberSvg() {
+    const ct = state.commTrace;
+    const frames = ct.framesData?.frames || [];
+    const wrap = $("#ct-scrubber-svg");
+    if (!wrap) return;
+    const scroll = $("#ct-scrubber-scroll");
+    const track = $("#ct-scrubber-track");
+    track.style.minWidth = ct.filters.iteration !== "" ? `${frames.length * 4}px` : "";
+    scroll.scrollLeft = 0;
+    scroll.hidden = frames.length === 0;
+    if (!frames.length) {
+      wrap.innerHTML = "";
+      return;
     }
-
-    // Fault quick-jump buttons
-    box.querySelectorAll("[data-fault-jump]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        stopCommPlayback();
-        const fe = (cv.data.fault_events || [])[Number(btn.dataset.faultJump)];
-        if (!fe) return;
-        const [w0, w1] = cv.data.window_range_ns;
-        if (fe.time_ns < w0 || fe.time_ns > w1) {
-          loadCommTimeline(cv.runId, { focusNs: fe.time_ns, keepFilter: true });
-          return;
-        }
-        let idx = cv.data.frames.findIndex((f) => f.t_end_ns >= fe.time_ns);
-        if (idx < 0) idx = cv.data.frames.length - 1;
-        cv.frameIdx = idx;
-        renderCommFrame(idx);
-      });
-    });
-  }
-
-  function renderCommSparkline() {
-    const cv = state.commViz;
-    const data = cv.data;
-    const wrap = $("#comm-spark-svg");
-    if (!wrap || !data) return;
-
-    const frames = data.frames;
+    const W = 1000, H = 54;
     const n = frames.length;
-    const W = 1000;
-    const H = 64;
-    const maxG = Math.max(1, data.summary?.peak_total_gbps || 1);
-    const barW = Math.max(1.5, W / Math.max(1, n));
-
+    const barW = W / n;
+    const maxLogDur = frames.reduce((max, f) => Math.max(max, Math.log10(Math.max(100, f.duration_ns || 100))), 1);
     const parts = [];
-    // Fault shaded spans
-    const [w0, w1] = data.window_range_ns;
-    const span = Math.max(1, w1 - w0);
-    const openFaults = new Map();
-    const faultSpans = [];
-    for (const fe of data.fault_events || []) {
-      const k = `${fe.fault_id}:${fe.src}-${fe.dst}`;
-      if (fe.action === "inject") openFaults.set(k, fe.time_ns);
-      else if (fe.action === "recover" && openFaults.has(k)) {
-        faultSpans.push([openFaults.get(k), fe.time_ns]);
-        openFaults.delete(k);
-      }
-    }
-    for (const t0 of openFaults.values()) faultSpans.push([t0, w1]);
-    for (const [fs, fe] of faultSpans) {
-      if (fe < w0 || fs > w1) continue;
-      const x1 = Math.max(0, ((fs - w0) / span) * W);
-      const x2 = Math.min(W, ((fe - w0) / span) * W);
-      parts.push(`<rect x="${x1.toFixed(1)}" y="0" width="${Math.max(2, x2 - x1).toFixed(1)}" height="${H}" fill="rgba(231, 76, 60, 0.22)" />`);
-    }
 
-    // Traffic bars
     for (let i = 0; i < n; i++) {
-      const g = frames[i].total_gbps || 0;
-      if (g <= 0) continue;
-      const h = Math.max(2, (g / maxG) * (H - 8));
+      const f = frames[i];
       const x = (i / Math.max(1, n)) * W;
-      const hasFault = (frames[i].active_faults || []).length > 0;
-      const fill = hasFault ? "#f59e0b" : "#4f8cff";
-      parts.push(`<rect x="${x.toFixed(1)}" y="${(H - h).toFixed(1)}" width="${Math.max(1, barW - 0.6).toFixed(1)}" height="${h.toFixed(1)}" fill="${fill}" opacity="0.82" />`);
+      const h = Math.max(6, (Math.log10(Math.max(100, f.duration_ns || 100)) / maxLogDur) * (H - 12));
+      const fill = f.fault_affected ? "#ef4444"
+        : f.domain === "TP" ? "#2ecc71"
+        : f.domain === "PP" ? "#a78bfa"
+        : "#4f8cff";
+      parts.push(`<rect x="${x}" y="${(H - h).toFixed(1)}" width="${barW * 0.85}" height="${h.toFixed(1)}" fill="${fill}" opacity="${f.fault_affected ? 1 : 0.82}" />`);
     }
-
-    // Fault event markers
-    for (const fe of data.fault_events || []) {
-      if (fe.time_ns < w0 || fe.time_ns > w1) continue;
-      const x = ((fe.time_ns - w0) / span) * W;
-      const col = fe.action === "inject" ? "#e74c3c" : "#2ecc71";
-      parts.push(`<line x1="${x.toFixed(1)}" y1="0" x2="${x.toFixed(1)}" y2="${H}" stroke="${col}" stroke-width="2" stroke-dasharray="3 2" />`);
-    }
-
-    // Playhead cursor
-    parts.push(`<line id="comm-spark-cursor" x1="0" y1="0" x2="0" y2="${H}" stroke="#fbbf24" stroke-width="2.5" />`);
-    // Axis labels
+    parts.push(`<line id="ct-scrubber-cursor" x1="0" y1="0" x2="0" y2="${H}" stroke="#fbbf24" stroke-width="2.6" />`);
     parts.push(
-      `<text x="4" y="11" fill="var(--muted)" font-size="10">${formatMsExact(w0)}</text>`,
-      `<text x="${W - 4}" y="11" text-anchor="end" fill="var(--muted)" font-size="10">${formatMsExact(w1)} (峰值 ${maxG.toFixed(0)} Gbps)</text>`
+      `<text x="4" y="10" fill="var(--muted)" font-size="9.5">#${frames[0].coll_id} (${formatMsExact(frames[0].start_ns)})</text>`,
+      `<text x="${W - 4}" y="10" text-anchor="end" fill="var(--muted)" font-size="9.5">#${frames[n - 1].coll_id} (${formatMsExact(frames[n - 1].end_ns)}) · 共 ${n} 笔</text>`
     );
-
     wrap.innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg">${parts.join("")}</svg>`;
   }
 
-  function renderCommFrame(idx) {
-    const cv = state.commViz;
-    const data = cv.data;
-    const layout = cv.layout;
-    if (!data || !layout) return;
+  function renderCollectivePlaybackFrame(idx) {
+    const ct = state.commTrace;
+    const frames = ct.framesData?.frames || [];
+    const fr = frames[idx];
+    const layout = ct.layout;
+    if (!fr || !layout) return;
 
-    const frame = data.frames[idx];
-    if (!frame) return;
-
-    // Update scrubber & playhead cursor & time label
-    const scrubber = $("#comm-scrubber");
+    const scrubber = $("#ct-frame-scrubber");
     if (scrubber) scrubber.value = String(idx);
-    const cursor = $("#comm-spark-cursor");
+    const cursor = $("#ct-scrubber-cursor");
     if (cursor) {
-      const cx = ((idx + 0.5) / Math.max(1, data.frames.length)) * 1000;
+      const cx = ((idx + 0.5) / Math.max(1, frames.length)) * 1000;
       cursor.setAttribute("x1", cx.toFixed(1));
       cursor.setAttribute("x2", cx.toFixed(1));
-    }
-    const timeLbl = $("#comm-time-label");
-    if (timeLbl) {
-      const faultBadge = frame.active_faults.length
-        ? ` · ⚡ 故障生效 (${frame.active_faults.map((f) => f.fault_id).join(",")})`
-        : "";
-      timeLbl.textContent = `${formatMsExact(frame.t_ns)} ~ ${formatMsExact(frame.t_end_ns)} · 总吞吐 ${frame.total_gbps.toFixed(1)} Gbps · 帧 ${idx + 1}/${data.frames.length}${faultBadge}`;
-    }
-
-    // Filter flows by commFilter
-    const allFlows = frame.flows || [];
-    const visFlows = cv.commFilter === "ALL"
-      ? allFlows
-      : allFlows.filter((fl) => fl.comm_type === cv.commFilter);
-
-    // Collect edges on selected flow path (if user clicked a flow row)
-    const highlightedEdges = new Set();
-    const highlightedNodes = new Set();
-    if (cv.selectedFlowKey) {
-      const selFlow = visFlows.find((fl) => `${fl.src}->${fl.dst}` === cv.selectedFlowKey);
-      if (selFlow) {
-        highlightedNodes.add(selFlow.src);
-        highlightedNodes.add(selFlow.dst);
-        for (const path of selFlow.paths || []) {
-          for (let i = 0; i < path.length - 1; i++) {
-            const a = Math.min(path[i], path[i + 1]);
-            const b = Math.max(path[i], path[i + 1]);
-            highlightedEdges.add(`${a}-${b}`);
-            highlightedNodes.add(path[i]);
-            highlightedNodes.add(path[i + 1]);
-          }
+      const scroll = $("#ct-scrubber-scroll");
+      if (scroll.scrollWidth > scroll.clientWidth) {
+        const cursorPx = cx / 1000 * scroll.scrollWidth;
+        if (cursorPx < scroll.scrollLeft || cursorPx >= scroll.scrollLeft + scroll.clientWidth) {
+          scroll.scrollLeft = cursorPx - scroll.clientWidth / 2;
         }
       }
     }
-
-    // Collect edges belonging to visible flows when filtered
-    const filterEdges = new Set();
-    if (cv.commFilter !== "ALL") {
-      for (const fl of visFlows) {
-        for (const path of fl.paths || []) {
-          for (let i = 0; i < path.length - 1; i++) {
-            const a = Math.min(path[i], path[i + 1]);
-            const b = Math.max(path[i], path[i + 1]);
-            filterEdges.add(`${a}-${b}`);
-          }
-        }
-      }
+    const ticker = $("#ct-now-ticker");
+    if (ticker) {
+      const fTxt = fr.fault_affected ? " · ⚡故障" : "";
+      ticker.textContent = `[${idx + 1}/${frames.length}] #${fr.coll_id} · 开始于 ${formatMsExact(fr.start_ns)}（仿真时间） · Iter ${fr.iteration} · ${fr.layer_label} · ${fr.domain} ${fr.comm_type} · GPU {${fr.ranks.join(",")}} · 耗时 ${formatNs(fr.duration_ns)}${fTxt}`;
     }
 
-    // Map linkIdx -> traffic stats
-    const linkTraffic = new Map();
-    for (const row of frame.links || []) {
-      linkTraffic.set(row[0], {
-        fwdGbps: row[1],
-        revGbps: row[2],
-        fwdBytes: row[3],
-        revBytes: row[4],
-        utilPct: row[5],
+    // Fast in-memory topology rendering (no HTTP call!)
+    const stage = $("#ct-theater-stage");
+    if (!stage) return;
+    const partRanks = new Set((fr.ranks || []).map(Number));
+    const edgeMap = new Map();
+    const touchedSwitches = new Set();
+    let maxBytes = 1;
+    for (const e of fr.edges || []) {
+      const k = `${Math.min(e[0], e[1])}-${Math.max(e[0], e[1])}`;
+      edgeMap.set(k, { bytes: e[2], flows: e[3], fault: Boolean(e[4]) });
+      if (e[2] > maxBytes) maxBytes = e[2];
+      if (layout.switchSet.has(e[0])) touchedSwitches.add(e[0]);
+      if (layout.switchSet.has(e[1])) touchedSwitches.add(e[1]);
+    }
+
+    const { svgW, svgH, pos, nodeBoxes, switches, nvSwitches, supernodeSwitches, spineSwitches, links, gpus } = layout;
+    const domColor = fr.fault_affected ? "#ef4444" : fr.domain === "TP" ? "#2ecc71" : fr.domain === "PP" ? "#a78bfa" : "#4f8cff";
+
+    const svgParts = [
+      `<defs>
+        <marker id="pb-arr-ok" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="${domColor}"/></marker>
+        <marker id="pb-arr-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#ef4444"/></marker>
+      </defs>`,
+    ];
+    for (const nb of nodeBoxes) {
+      svgParts.push(
+        `<rect x="${nb.x}" y="${nb.y}" width="${nb.w}" height="${nb.h}" rx="8" fill="var(--row-hover)" stroke="var(--border)" stroke-width="1" stroke-dasharray="4 3" />`,
+        `<text x="${nb.x + 8}" y="${nb.y + nb.h - 6}" fill="var(--muted)" font-size="10.5">${escapeHtml(nb.label)}</text>`
+      );
+    }
+    links.forEach((lk) => {
+      const s = Number(lk.src), d = Number(lk.dst);
+      const ps = pos.get(s), pd = pos.get(d);
+      if (!ps || !pd) return;
+      const k = `${Math.min(s, d)}-${Math.max(s, d)}`;
+      const es = edgeMap.get(k);
+      const stroke = es ? (es.fault ? "#ef4444" : domColor) : "#94a3b8";
+      const w = es ? (es.fault ? 2.6 : 2.2) : 1.2;
+      const op = es ? 0.88 : 0.2;
+      svgParts.push(
+        `<line class="topo-edge-vis${es && es.fault ? " comm-link-fault" : ""}" x1="${ps.x}" y1="${ps.y}" x2="${pd.x}" y2="${pd.y}" stroke="${stroke}" stroke-width="${w}" stroke-linecap="round" opacity="${op}" ${es && es.fault ? 'stroke-dasharray="5 3"' : ""} />`
+      );
+      if (es) {
+        const mx = (ps.x + pd.x) / 2, my = (ps.y + pd.y) / 2;
+        svgParts.push(
+          `<rect x="${mx - 24}" y="${my - 8}" width="48" height="16" rx="8" fill="var(--surface)" stroke="${stroke}" stroke-width="1" opacity="0.95" />`,
+          `<text x="${mx}" y="${my + 3.2}" text-anchor="middle" fill="var(--text)" font-size="9" font-weight="600">${escapeHtml(formatBytes(es.bytes))}</text>`
+        );
+      }
+    });
+    (fr.arrows || []).forEach((ar, ai) => {
+      const hops = ar[0] || [];
+      const fhit = Boolean(ar[1]);
+      const pts = hops.map((nid) => pos.get(nid)).filter(Boolean);
+      if (pts.length < 2) return;
+      const offset = (ai % 2 === 0 ? 1 : -1) * 2.5;
+      const dStr = pts.map((p, i) => `${i === 0 ? "M" : "L"} ${(p.x + offset * 0.4).toFixed(1)} ${(p.y + offset).toFixed(1)}`).join(" ");
+      svgParts.push(
+        `<path class="comm-link-flow" d="${dStr}" fill="none" stroke="${fhit ? "#ef4444" : domColor}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6 16" marker-end="${fhit ? "url(#pb-arr-red)" : "url(#pb-arr-ok)"}" opacity="0.92" />`
+      );
+    });
+    for (const sw of switches) {
+      const p = pos.get(sw);
+      if (!p) continue;
+      const isNv = nvSwitches.includes(sw);
+      const isSuper = (supernodeSwitches || []).includes(sw);
+      const isSpine = spineSwitches.includes(sw);
+      const label = isNv ? `NVSw ${sw}` : isSuper ? `Supernode ${sw}` : isSpine ? `Spine ${sw}` : `Leaf ${sw}`;
+      const used = touchedSwitches.has(sw);
+      const border = isNv ? "#2ecc71" : isSuper ? "#a78bfa" : "#4f8cff";
+      const boxW = isSuper ? 92 : 70;
+      svgParts.push(
+        `<rect x="${p.x - boxW / 2}" y="${p.y - 13}" width="${boxW}" height="26" rx="6" fill="var(--surface)" stroke="${border}" stroke-width="${used ? 1.8 : 1.1}" opacity="${used ? 1 : 0.35}" />`,
+        `<text x="${p.x}" y="${p.y + 4}" text-anchor="middle" fill="var(--text)" font-size="10.5" font-weight="600" opacity="${used ? 1 : 0.45}">${label}</text>`
+      );
+    }
+    for (const g of gpus) {
+      const gid = Number(g.id);
+      const p = pos.get(gid);
+      if (!p) continue;
+      const inG = partRanks.has(gid);
+      const stroke = inG ? domColor : "var(--border)";
+      if (inG) svgParts.push(`<circle cx="${p.x}" cy="${p.y}" r="17.5" fill="none" stroke="${stroke}" stroke-width="1.3" opacity="0.45" />`);
+      svgParts.push(
+        `<circle cx="${p.x}" cy="${p.y}" r="14" fill="var(--surface-2)" stroke="${stroke}" stroke-width="${inG ? 1.8 : 1.1}" opacity="${inG ? 1 : 0.35}" />`,
+        `<text x="${p.x}" y="${p.y + 4}" text-anchor="middle" fill="var(--text)" font-size="10.5" font-weight="600" opacity="${inG ? 1 : 0.4}">${gid}</text>`
+      );
+    }
+
+    stage.innerHTML = `<div class="comm-viz-stage"><svg viewBox="0 0 ${svgW} ${svgH}" style="max-height:320px" xmlns="http://www.w3.org/2000/svg">${svgParts.join("")}</svg></div>`;
+  }
+
+  function cancelCollectiveDetail() {
+    const ct = state.commTrace;
+    ct.detailRequest?.abort();
+    ct.detailRequest = null;
+  }
+
+  async function loadCollectiveDetail(runId, collId, opts = {}) {
+    const ct = state.commTrace;
+    const panel = $("#ct-paused-panel");
+    if (!panel) return;
+    cancelCollectiveDetail();
+    ct.detail = null;
+    const request = new AbortController();
+    ct.detailRequest = request;
+    panel.innerHTML = `<div class="ct-playing-hint" role="status">已暂停于集合通信 #${collId}，正在加载逐流详情…</div>`;
+
+    const isCurrent = () => ct.detailRequest === request && state.selectedRunId === runId
+      && ct.mode === "collectives" && !ct.collPlaying;
+    const snapshotId = ct.framesData?.snapshot_id;
+    const query = snapshotId ? `?snapshot_id=${encodeURIComponent(snapshotId)}` : "";
+    let detail;
+    try {
+      detail = await api(`/api/runs/${encodeURIComponent(runId)}/comm-trace/collectives/${collId}${query}`, { signal: request.signal });
+    } catch (err) {
+      if (isCurrent()) {
+        panel.innerHTML = `<div class="ct-playing-hint" role="status">逐流详情加载失败：${escapeHtml(err.message)}</div>`;
+        ct.detailRequest = null;
+      }
+      return;
+    }
+    if (!isCurrent()) return;
+    ct.detailRequest = null;
+    if (!detail?.available) {
+      const reason = detail?.snapshot_changed ? "通信追踪索引已更新，请刷新回放窗口。" : (detail?.reason || "暂无逐流详情。");
+      panel.innerHTML = `<div class="ct-playing-hint" role="status"><span>${escapeHtml(reason)}</span>
+        ${detail?.snapshot_changed ? '<button type="button" class="btn btn-secondary btn-sm">刷新回放窗口</button>' : ""}</div>`;
+      panel.querySelector("button")?.addEventListener("click", () => {
+        panel.innerHTML = `<div class="ct-playing-hint" role="status">正在刷新回放窗口…</div>`;
+        loadCommTraceFrames(runId);
       });
+      return;
     }
 
-    // Map undirected edge -> active fault
-    const activeFaultEdgeMap = new Map();
-    for (const af of frame.active_faults || []) {
-      const k = `${Math.min(af.src, af.dst)}-${Math.max(af.src, af.dst)}`;
-      activeFaultEdgeMap.set(k, af);
+    ct.currentCollId = collId;
+    ct.detail = detail;
+    ct.activeStepKey = "ALL";
+    ct.selectedSfId = null;
+
+    const c = detail.collective;
+    if (opts.pausedAtNs != null && opts.pausedAtNs >= c.start_ns && opts.pausedAtNs <= c.end_ns) {
+      ct.microCursorNs = opts.pausedAtNs;
+    } else {
+      const flows = getCollectiveConcreteFlows(detail);
+      if (flows.length > 0) {
+        ct.microCursorNs = Math.round((flows[0].start_ns + flows[0].end_ns) / 2);
+      } else {
+        ct.microCursorNs = Math.round((c.start_ns + c.end_ns) / 2);
+      }
     }
 
-    // Track active endpoints to light up GPUs/switches
-    const activeNodes = new Set();
-    const maxLinkRef = Math.max(10, data.summary?.max_link_gbps || 100);
+    renderCollectiveInspector();
+  }
 
-    const tierColor = (cls) => {
-      if (cls === "nvlink") return "#2ecc71";
-      if (cls === "supernode") return "#a78bfa";
-      if (cls === "rdma") return "#4f8cff";
-      return "#94a3b8";
+  function getCollectiveConcreteFlows(detail) {
+    if (!detail) return [];
+    if (Array.isArray(detail.subflows) && detail.subflows.length > 0) {
+      return detail.subflows;
+    }
+    // Fallback when ENABLE_COMM_TRACE=1 (message-level only)
+    return (detail.messages || []).map((m) => {
+      const firstPath = (m.paths_summary || "").split(";")[0]?.split("*")[0] || `${m.src}>${m.dst}`;
+      return {
+        sf_id: m.msg_id,
+        msg_id: m.msg_id,
+        leg: 0,
+        src: m.src,
+        dst: m.dst,
+        sport: 0,
+        dport: 0,
+        size_bytes: m.size_bytes,
+        start_ns: m.start_ns,
+        end_ns: m.end_ns,
+        fct_ns: m.max_fct_ns || Math.max(0, m.end_ns - m.start_ns),
+        standalone_fct_ns: 0,
+        slowdown: 1.0,
+        path_start: firstPath,
+        path_end: firstPath,
+        hops: firstPath.split(">").filter((x) => /^\d+$/.test(x)).map(Number),
+        rerouted: false,
+        fault_hit: "",
+        phase_idx: m.phase_idx,
+        phase_op: m.phase_op,
+        step_idx: m.step_idx,
+        chunk_idx: m.chunk_idx,
+        nccl_fid: m.nccl_fid,
+        pxn_proxy: m.pxn_proxy,
+      };
+    });
+  }
+
+  function getOrderedStepKeys(detail) {
+    const keys = [];
+    for (const ph of detail.phases || []) {
+      for (const st of ph.steps || []) {
+        keys.push({
+          key: `${ph.phase_idx}:${st.step_idx}`,
+          phase_idx: ph.phase_idx,
+          phase_op: ph.phase_op,
+          step_idx: st.step_idx,
+          label: `P${ph.phase_idx} ${ph.phase_op.replace("REDUCE_SCATTER", "RS").replace("ALL_GATHER", "AG").replace("ALL_REDUCE", "AR").replace("ALL_TO_ALL", "A2A")} · Step ${st.step_idx} (${st.message_count}条)`,
+          start_ns: st.start_ns,
+          end_ns: st.end_ns,
+        });
+      }
+    }
+    return keys;
+  }
+
+  function renderCollectiveInspector() {
+    const ct = state.commTrace;
+    const detail = ct.detail;
+    const insp = $("#ct-paused-panel");
+    if (!insp || !detail) return;
+
+    const c = detail.collective;
+    const stepKeys = getOrderedStepKeys(detail);
+    const spanNs = Math.max(1, c.end_ns - c.start_ns);
+    const curFrac = Math.max(0, Math.min(1000, Math.round(((ct.microCursorNs - c.start_ns) / spanNs) * 1000)));
+
+    const stepPillsHtml = [
+      `<button class="ct-step-pill${ct.activeStepKey === "ALL" ? " active" : ""}" data-skey="ALL">全部步骤叠加 (${stepKeys.length} 步)</button>`,
+      ...stepKeys.map((sk) =>
+        `<button class="ct-step-pill${ct.activeStepKey === sk.key ? " active" : ""}" data-skey="${escapeHtml(sk.key)}">${escapeHtml(sk.label)}</button>`
+      ),
+    ].join("");
+
+    // Ensure the main theater stage hosts #ct-topo-svg + #ct-topo-hover cleanly
+    const stage = $("#ct-theater-stage");
+    if (stage) {
+      stage.innerHTML = `
+        <div class="comm-viz-stage">
+          <div id="ct-topo-svg"></div>
+          <div id="ct-topo-hover" class="topo-hover-bar">已暂停：点击下方任意具体流或泳道箭头，可在上方拓扑中锁定高亮该流的完整逐跳路径与实时速率</div>
+        </div>
+      `;
+    }
+
+    insp.innerHTML = `
+      <div class="ct-inspector">
+        <div class="ct-paused-banner">
+          <span>
+            <strong>⏸ 已暂停于集合通信 #${c.coll_id}：${escapeHtml(c.layer_label)}</strong>
+            <span class="pill pill-muted" style="margin-left:6px">${escapeHtml(c.domain)} · ${escapeHtml(c.comm_type)} · ${escapeHtml(c.algo)}</span>
+            ${c.fault_affected ? '<span class="pill pill-err" style="margin-left:4px">⚡ 命中故障链路</span>' : ""}
+            ${c.rerouted ? '<span class="pill pill-warn" style="margin-left:4px">↪ 中途重路由</span>' : ""}
+          </span>
+          <span id="ct-flow-state-counts"></span>
+        </div>
+
+        <div class="comm-viz-summary">
+          <span class="comm-viz-chip">迭代 <strong>Iter ${c.iteration}</strong>${c.workload_id ? ` (${escapeHtml(c.workload_id)})` : ""}</span>
+          <span class="comm-viz-chip">参与节点 <strong>GPU {${c.ranks.join(", ")}}</strong></span>
+          <span class="comm-viz-chip">通信大小 <strong>${formatBytes(c.comm_size_bytes)}</strong> (总发送 ${formatBytes(c.total_wire_bytes)})</span>
+          <span class="comm-viz-chip">仿真起止 <strong>${formatMsExact(c.start_ns)} ~ ${formatMsExact(c.end_ns)}</strong></span>
+          <span class="comm-viz-chip">耗时 <strong>${formatNs(c.duration_ns)}</strong></span>
+          <span class="comm-viz-chip">入口到达差 (Skew) <strong>${formatNs(c.skew_ns)}</strong></span>
+          <span class="comm-viz-chip">最大 Slowdown <strong class="${c.max_slowdown >= 2 ? "comm-slowdown-high" : ""}">${Number(c.max_slowdown || 1).toFixed(2)}×</strong></span>
+          ${detail.nccl_meta ? `<span class="comm-viz-chip">NCCL <strong>${escapeHtml(detail.nccl_meta.choice || detail.nccl_meta.algo)} · ${detail.nccl_meta.channels} ch</strong></span>` : ""}
+        </div>
+
+        <div class="comm-viz-controls" style="margin:4px 0">
+          <button id="ct-btn-play-steps" class="btn btn-secondary btn-sm">${ct.stepPlaying ? "⏸ 暂停步骤" : "▶ 逐步回放内部顺序"}</button>
+          <div class="ct-step-pills" id="ct-step-pills" style="margin:0">${stepPillsHtml}</div>
+        </div>
+
+        <div class="ct-pane" style="margin-top:6px">
+          <div class="ct-micro-head" style="margin-bottom:4px">
+            <span><strong>Rank 时序泳道 &amp; 内部微时间轴：</strong><span id="ct-micro-label" class="comm-viz-time"></span></span>
+            <span class="muted" style="font-size:11px">拖动图中黄线或其底部滑块，即可对标时间轴查看任意时刻各流的「传输中 / 已完成 / 待触发」状态</span>
+          </div>
+          <div id="ct-swimlane-svg"></div>
+        </div>
+
+        <h4 style="margin:8px 0 6px;font-size:13px">本次集合通信的各流状态（共 ${getCollectiveConcreteFlows(detail).length} 条具体流）</h4>
+        <div class="comm-events-wrap" style="max-height:260px;margin-top:0">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>流状态</th>
+                <th>顺序 (Phase · Step)</th>
+                <th>具体流 (源:端口 → 目的)</th>
+                <th>实际逐跳物理路径</th>
+                <th>大小</th>
+                <th>起止 (+相对时刻)</th>
+                <th>FCT / 理想</th>
+                <th>Slowdown / 故障</th>
+              </tr>
+            </thead>
+            <tbody id="ct-flows-tbody"></tbody>
+          </table>
+        </div>
+        <div id="ct-rate-box" class="ct-rate-box hidden"></div>
+      </div>
+    `;
+
+    // Wire step pills & step-order playback
+    insp.querySelectorAll("[data-skey]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        stopCommPlayback();
+        ct.activeStepKey = btn.dataset.skey;
+        if (ct.activeStepKey !== "ALL") {
+          const found = stepKeys.find((s) => s.key === ct.activeStepKey);
+          if (found) ct.microCursorNs = Math.round((found.start_ns + found.end_ns) / 2);
+        }
+        renderCollectiveInspectorDynamic();
+      });
+    });
+
+    $("#ct-btn-play-steps").addEventListener("click", () => {
+      if (ct.stepPlaying) {
+        stopCommPlayback();
+        return;
+      }
+      if (stepKeys.length === 0) return;
+      stopCommPlayback();
+      ct.stepPlaying = true;
+      $("#ct-btn-play-steps").textContent = "⏸ 暂停步骤";
+      let pos = stepKeys.findIndex((s) => s.key === ct.activeStepKey);
+      const advance = () => {
+        pos += 1;
+        if (pos >= stepKeys.length) {
+          stopCommPlayback();
+          return;
+        }
+        ct.activeStepKey = stepKeys[pos].key;
+        ct.microCursorNs = Math.round((stepKeys[pos].start_ns + stepKeys[pos].end_ns) / 2);
+        renderCollectiveInspectorDynamic();
+      };
+      advance();
+      ct.stepTimer = setInterval(advance, 850);
+    });
+
+    renderCollectiveInspectorDynamic();
+  }
+
+  function renderCollectiveInspectorDynamic() {
+    const ct = state.commTrace;
+    const detail = ct.detail;
+    if (!detail) return;
+    const c = detail.collective;
+    const allFlows = getCollectiveConcreteFlows(detail);
+    const visFlows = ct.activeStepKey === "ALL"
+      ? allFlows
+      : allFlows.filter((fl) => `${fl.phase_idx}:${fl.step_idx}` === ct.activeStepKey);
+
+    // Sync step pills active class
+    $$("#ct-step-pills [data-skey]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.skey === ct.activeStepKey);
+    });
+
+    // Sync micro-timeline label
+    const cursor = ct.microCursorNs != null ? ct.microCursorNs : c.start_ns;
+    const relNs = Math.max(0, cursor - c.start_ns);
+    const lbl = $("#ct-micro-label");
+    if (lbl) lbl.textContent = `${formatMsExact(cursor)} (+${formatNs(relNs)} / ${formatNs(c.duration_ns)})`;
+
+    let nInflight = 0, nDone = 0, nPending = 0;
+    const flowStates = new Map();
+    for (const fl of visFlows) {
+      let st = "inflight";
+      if (cursor < fl.start_ns) { st = "pending"; nPending += 1; }
+      else if (cursor > fl.end_ns) { st = "done"; nDone += 1; }
+      else { st = "inflight"; nInflight += 1; }
+      flowStates.set(fl.sf_id, st);
+    }
+    const cntSpan = $("#ct-flow-state-counts");
+    if (cntSpan) {
+      cntSpan.innerHTML =
+        `<span class="ct-state-badge ct-st-inflight">🟢 传输中 ${nInflight}</span> ` +
+        `<span class="ct-state-badge ct-st-done">🔵 已完成 ${nDone}</span> ` +
+        `<span class="ct-state-badge ct-st-pending">⚪ 待触发 ${nPending}</span>`;
+    }
+
+    renderCollectiveTopoSvg(visFlows, flowStates);
+    renderCollectiveSwimlaneSvg(visFlows, flowStates, cursor);
+    renderCollectiveFlowsTable(visFlows, flowStates);
+  }
+
+  function renderCollectiveTopoSvg(visFlows, flowStates) {
+    const ct = state.commTrace;
+    const layout = ct.layout;
+    const detail = ct.detail;
+    const wrap = $("#ct-topo-svg");
+    if (!wrap || !layout || !detail) return;
+
+    const c = detail.collective;
+    const partRanks = new Set(c.ranks.map(Number));
+
+    // Aggregate bytes/flows on each undirected physical edge from visible flows
+    const edgeStats = new Map();
+    const touchedSwitches = new Set();
+    const selFlow = ct.selectedSfId != null ? visFlows.find((f) => f.sf_id === ct.selectedSfId) : null;
+    const selEdges = new Set();
+    const selRerouteEdges = new Set();
+
+    const addHopsToSet = (pathStr, set) => {
+      const hops = (pathStr || "").split(">").filter((x) => /^\d+$/.test(x)).map(Number);
+      for (let i = 0; i < hops.length - 1; i++) {
+        set.add(`${Math.min(hops[i], hops[i + 1])}-${Math.max(hops[i], hops[i + 1])}`);
+      }
     };
+    if (selFlow) {
+      addHopsToSet(selFlow.path_start, selEdges);
+      if (selFlow.rerouted) addHopsToSet(selFlow.path_end, selRerouteEdges);
+    }
 
-    const loadColor = (utilPct, cls) => {
-      if (utilPct >= 75) return "#ef4444";
-      if (utilPct >= 40) return "#f59e0b";
-      return tierColor(cls);
-    };
+    for (const fl of visFlows) {
+      const st = flowStates.get(fl.sf_id) || "inflight";
+      const hops = fl.hops || [];
+      for (let i = 0; i < hops.length; i++) {
+        if (layout.switchSet.has(hops[i])) touchedSwitches.add(hops[i]);
+        if (i < hops.length - 1) {
+          const k = `${Math.min(hops[i], hops[i + 1])}-${Math.max(hops[i], hops[i + 1])}`;
+          const cur = edgeStats.get(k) || { bytes: 0, flows: 0, inflight: 0, fault: false, rerouted: false };
+          cur.bytes += fl.size_bytes;
+          cur.flows += 1;
+          if (st === "inflight") cur.inflight += 1;
+          if (fl.fault_hit) cur.fault = true;
+          if (fl.rerouted) cur.rerouted = true;
+          edgeStats.set(k, cur);
+        }
+      }
+    }
 
-    const { svgW, svgH, pos, nodeBoxes, switches, switchSet, nvSwitches, spineSwitches, links, gpus } = layout;
-    const svgParts = [];
+    const { svgW, svgH, pos, nodeBoxes, switches, switchSet, nvSwitches, supernodeSwitches, spineSwitches, links, gpus } = layout;
+    const maxEdgeBytes = Math.max(1, ...Array.from(edgeStats.values()).map((e) => e.bytes));
+
+    const svgParts = [
+      `<defs>
+        <marker id="ct-arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#2ecc71"/></marker>
+        <marker id="ct-arr-gold" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse"><path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#fbbf24"/></marker>
+        <marker id="ct-arr-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#ef4444"/></marker>
+        <marker id="ct-arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#4f8cff"/></marker>
+      </defs>`,
+    ];
 
     // Node boxes
     for (const nb of nodeBoxes) {
       svgParts.push(
-        `<rect x="${nb.x}" y="${nb.y}" width="${nb.w}" height="${nb.h}" rx="8" fill="var(--row-hover)" stroke="var(--border)" stroke-dasharray="4 3" />`,
-        `<text x="${nb.x + 8}" y="${nb.y + nb.h - 6}" fill="var(--muted)" font-size="11">节点 ${nb.nodeIdx}</text>`
+        `<rect x="${nb.x}" y="${nb.y}" width="${nb.w}" height="${nb.h}" rx="8" fill="var(--row-hover)" stroke="var(--border)" stroke-width="1" stroke-dasharray="4 3" />`,
+        `<text x="${nb.x + 8}" y="${nb.y + nb.h - 6}" fill="var(--muted)" font-size="10.5">${escapeHtml(nb.label)}</text>`
       );
     }
 
-    // Physical links with dynamic traffic & fault overlays
-    links.forEach((lk, lidx) => {
+    // Physical links (uniform clean stroke hierarchy: idle 1.2px, active 2.2px, fault 2.6px, selected 3.0px)
+    links.forEach((lk) => {
       const s = Number(lk.src), d = Number(lk.dst);
       const ps = pos.get(s), pd = pos.get(d);
       if (!ps || !pd) return;
-      const edgeKey = `${Math.min(s, d)}-${Math.max(s, d)}`;
-      const tr = linkTraffic.get(lidx);
-      const af = activeFaultEdgeMap.get(edgeKey);
-      const isHi = highlightedEdges.has(edgeKey);
-      const dimmedByFilter = cv.commFilter !== "ALL" && !filterEdges.has(edgeKey) && !af;
+      const k = `${Math.min(s, d)}-${Math.max(s, d)}`;
+      const es = edgeStats.get(k);
+      const isSel = selEdges.has(k);
+      const isReroute = selRerouteEdges.has(k) && !isSel;
+      const isUsed = Boolean(es);
+      const stroke = isSel ? "#fbbf24"
+        : isReroute ? "#f59e0b"
+        : (es && es.fault) ? "#ef4444"
+        : (es && es.inflight > 0) ? "#2ecc71"
+        : isUsed ? "#4f8cff" : "#94a3b8";
+      const width = isSel ? 3.0 : isReroute ? 2.6 : (es && es.fault) ? 2.6 : isUsed ? 2.2 : 1.2;
+      const opacity = (isSel || isReroute) ? 1.0 : isUsed ? (selFlow ? 0.3 : 0.88) : 0.2;
+      const dash = isReroute ? 'stroke-dasharray="6 4"' : (es && es.fault) ? 'stroke-dasharray="5 3"' : "";
+      const tip = es
+        ? `物理链路 ${s} ↔ ${d} [${lk.link_class || "link"}] · 本次承载 ${formatBytes(es.bytes)} (${es.flows} 条流，其中 ${es.inflight} 条传输中)${es.fault ? " · ⚡命中故障" : ""}`
+        : `物理链路 ${s} ↔ ${d} [${lk.link_class || "link"}] · 本次集合通信未使用`;
 
-      const totalG = tr ? (tr.fwdGbps + tr.revGbps) : 0;
-      const maxDirG = tr ? Math.max(tr.fwdGbps, tr.revGbps) : 0;
-      const utilPct = tr ? tr.utilPct : 0;
-      const isActive = totalG > 0.01 && !dimmedByFilter;
-      if (isActive) {
-        activeNodes.add(s);
-        activeNodes.add(d);
-      }
+      svgParts.push(
+        `<g class="topo-edge-group" data-tip="${escapeHtml(tip)}">` +
+          `<title>${escapeHtml(tip)}</title>` +
+          `<line class="topo-edge-vis${es && es.fault ? " comm-link-fault" : ""}" x1="${ps.x}" y1="${ps.y}" x2="${pd.x}" y2="${pd.y}" stroke="${stroke}" stroke-width="${width}" stroke-linecap="round" opacity="${opacity}" ${dash} />` +
+          `<line class="topo-edge-hit" x1="${ps.x}" y1="${ps.y}" x2="${pd.x}" y2="${pd.y}" />` +
+        `</g>`
+      );
 
-      const baseStroke = af ? "#e74c3c" : isHi ? "#fbbf24" : isActive ? loadColor(utilPct, lk.link_class) : tierColor(lk.link_class);
-      const width = af ? 3.2 : isHi ? 4.8 : isActive ? (2.0 + Math.min(4.5, (maxDirG / maxLinkRef) * 4.5)) : 1.3;
-      const opacity = dimmedByFilter ? 0.14 : (af || isHi || isActive) ? 0.95 : 0.28;
-
-      const tipParts = [
-        `链路 ${s} ↔ ${d} [${lk.link_class || "link"} · ${lk.bandwidth_gbps}G]`,
-        tr ? `正向 ${s}→${d}: ${tr.fwdGbps.toFixed(2)} Gbps (${formatBytes(tr.fwdBytes)})` : `正向: 0 Gbps`,
-        tr ? `反向 ${d}→${s}: ${tr.revGbps.toFixed(2)} Gbps (${formatBytes(tr.revBytes)})` : `反向: 0 Gbps`,
-        tr ? `峰值利用率: ${utilPct.toFixed(1)}%` : `空闲`,
-      ];
-      if (af) tipParts.push(`⚡ 活动故障: ${af.fault_id} (${af.kind}${af.param1 && af.param1 !== "0" ? " " + af.param1 : ""})`);
-      const tip = tipParts.join(" · ");
-
-      const isCurved = !switchSet.has(s) && !switchSet.has(d) && ps.y === pd.y;
-      const mx = (ps.x + pd.x) / 2;
-      const my = isCurved ? (ps.y - 30) : (ps.y + pd.y) / 2;
-      const geomAttr = isCurved
-        ? `d="M ${ps.x} ${ps.y} Q ${mx} ${my} ${pd.x} ${pd.y}"`
-        : `x1="${ps.x}" y1="${ps.y}" x2="${pd.x}" y2="${pd.y}"`;
-      const tag = isCurved ? "path" : "line";
-
-      const edgeElems = [
-        `<title>${escapeHtml(tip)}</title>`,
-        `<${tag} class="topo-edge-vis${af ? " comm-link-fault" : ""}" ${geomAttr} fill="none" stroke="${baseStroke}" stroke-width="${width.toFixed(1)}" opacity="${opacity}" ${af ? 'stroke-dasharray="6 4"' : ""} />`,
-      ];
-
-      // Animated traffic pulse overlay on active links
-      if (isActive && !af) {
-        const revDom = tr && tr.revGbps > tr.fwdGbps * 1.15;
-        edgeElems.push(
-          `<${tag} class="comm-link-flow${revDom ? " rev" : ""}" ${geomAttr} fill="none" stroke="#ffffff" stroke-width="${Math.max(1.2, width * 0.42).toFixed(1)}" stroke-dasharray="5 19" opacity="0.85" />`
-        );
-      }
-
-      // Hit area
-      edgeElems.push(`<${tag} class="topo-edge-hit" ${geomAttr} />`);
-      svgParts.push(`<g class="topo-edge-group" data-tip="${escapeHtml(tip)}">${edgeElems.join("")}</g>`);
-
-      // Compact inline throughput or fault pill on link midpoint
-      if (af) {
-        const label = af.kind === "blackhole" ? "⚡BLACKHOLE" : af.kind === "down" ? "✕DOWN" : `⚡${af.kind.toUpperCase()}`;
+      if (isUsed && !selFlow) {
+        const mx = (ps.x + pd.x) / 2;
+        const my = (ps.y + pd.y) / 2;
+        const lbl = `${formatBytes(es.bytes)}`;
         svgParts.push(
-          `<rect x="${mx - 34}" y="${my - 9}" width="68" height="17" rx="4" fill="#e74c3c" />`,
-          `<text x="${mx}" y="${my + 3}" text-anchor="middle" fill="#ffffff" font-size="9.5" font-weight="700">${escapeHtml(label)}</text>`
-        );
-      } else if (isActive && totalG >= 0.5) {
-        const gLbl = totalG >= 100 ? `${Math.round(totalG)}G` : `${totalG.toFixed(1)}G`;
-        const bgCol = isHi ? "#fbbf24" : "var(--surface)";
-        const txtCol = isHi ? "#111827" : "var(--text)";
-        svgParts.push(
-          `<rect x="${mx - 20}" y="${my - 8}" width="40" height="15" rx="4" fill="${bgCol}" stroke="${baseStroke}" stroke-width="1" opacity="0.95" />`,
-          `<text x="${mx}" y="${my + 3}" text-anchor="middle" fill="${txtCol}" font-size="9.5" font-weight="600">${gLbl}</text>`
+          `<rect x="${mx - 24}" y="${my - 8}" width="48" height="16" rx="8" fill="var(--surface)" stroke="${stroke}" stroke-width="1" opacity="0.95" />`,
+          `<text x="${mx}" y="${my + 3.2}" text-anchor="middle" fill="var(--text)" font-size="9" font-weight="600">${escapeHtml(lbl)}</text>`
         );
       }
+    });
+
+    // Draw directional hop polylines for in-flight flows (or selected flow!)
+    const flowsToDraw = selFlow
+      ? [selFlow]
+      : visFlows.filter((fl) => flowStates.get(fl.sf_id) === "inflight").slice(0, 24);
+    const activeDraw = flowsToDraw.length > 0 ? flowsToDraw : visFlows.slice(0, 12);
+
+    activeDraw.forEach((fl, fi) => {
+      const hops = fl.hops || [];
+      if (hops.length < 2) return;
+      const pts = hops.map((nid) => pos.get(nid)).filter(Boolean);
+      if (pts.length < 2) return;
+      const st = flowStates.get(fl.sf_id) || "inflight";
+      const isSel = selFlow && fl.sf_id === selFlow.sf_id;
+      const col = isSel ? "#fbbf24" : fl.fault_hit ? "#ef4444" : st === "inflight" ? "#2ecc71" : "#4f8cff";
+      const marker = isSel ? "url(#ct-arr-gold)" : fl.fault_hit ? "url(#ct-arr-red)" : st === "inflight" ? "url(#ct-arr-green)" : "url(#ct-arr-blue)";
+      const offset = ((fi % 2 === 0 ? 1 : -1) * (isSel ? 0 : 2.5));
+      const dStr = pts.map((p, i) => `${i === 0 ? "M" : "L"} ${(p.x + offset * 0.4).toFixed(1)} ${(p.y + offset).toFixed(1)}`).join(" ");
+      svgParts.push(
+        `<path class="comm-link-flow" d="${dStr}" fill="none" stroke="${col}" stroke-width="${isSel ? 2.4 : 1.8}" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6 16" marker-end="${marker}" opacity="0.92" />`
+      );
     });
 
     // Switches
@@ -2216,79 +3038,303 @@
       const p = pos.get(sw);
       if (!p) continue;
       const isNv = nvSwitches.includes(sw);
+      const isSuper = (supernodeSwitches || []).includes(sw);
       const isSpine = spineSwitches.includes(sw);
-      const label = isNv ? `NVSw ${sw}` : isSpine ? `Spine ${sw}` : `Leaf ${sw}`;
-      const isHi = highlightedNodes.has(sw);
-      const isAct = activeNodes.has(sw);
-      const border = isHi ? "#fbbf24" : isNv ? "#2ecc71" : "#4f8cff";
+      const label = isNv ? `NVSw ${sw}` : isSuper ? `Supernode ${sw}` : isSpine ? `Spine ${sw}` : `Leaf ${sw}`;
+      const used = touchedSwitches.has(sw);
+      const border = isNv ? "#2ecc71" : isSuper ? "#a78bfa" : "#4f8cff";
+      const boxW = isSuper ? 92 : 70;
       svgParts.push(
-        `<rect x="${p.x - 35}" y="${p.y - 13}" width="70" height="26" rx="5" fill="var(--surface)" stroke="${border}" stroke-width="${isHi ? 2.6 : isAct ? 2.0 : 1.2}" opacity="${isAct || isHi ? 1 : 0.65}" />`,
-        `<text x="${p.x}" y="${p.y + 4}" text-anchor="middle" fill="var(--text)" font-size="11" font-weight="600">${label}</text>`
+        `<rect x="${p.x - boxW / 2}" y="${p.y - 13}" width="${boxW}" height="26" rx="6" fill="var(--surface)" stroke="${border}" stroke-width="${used ? 1.8 : 1.1}" opacity="${used ? 1 : 0.35}" />`,
+        `<text x="${p.x}" y="${p.y + 4}" text-anchor="middle" fill="var(--text)" font-size="10.5" font-weight="600" opacity="${used ? 1 : 0.45}">${label}</text>`
       );
     }
 
     // GPUs
     for (const g of gpus) {
-      const p = pos.get(Number(g.id));
+      const gid = Number(g.id);
+      const p = pos.get(gid);
       if (!p) continue;
-      const isHi = highlightedNodes.has(Number(g.id));
-      const isAct = activeNodes.has(Number(g.id));
-      const stroke = isHi ? "#fbbf24" : isAct ? "#2ecc71" : "var(--accent)";
-      if (isAct || isHi) {
-        svgParts.push(`<circle cx="${p.x}" cy="${p.y}" r="18" fill="none" stroke="${stroke}" stroke-width="1.5" opacity="0.45" />`);
+      const inGroup = partRanks.has(gid);
+      const isSelEnd = selFlow && (selFlow.src === gid || selFlow.dst === gid);
+      const stroke = isSelEnd ? "#fbbf24" : inGroup ? "#2ecc71" : "var(--border)";
+      if (inGroup) {
+        svgParts.push(`<circle cx="${p.x}" cy="${p.y}" r="17.5" fill="none" stroke="${stroke}" stroke-width="1.3" opacity="0.45" />`);
       }
       svgParts.push(
-        `<circle cx="${p.x}" cy="${p.y}" r="14" fill="var(--surface-2)" stroke="${stroke}" stroke-width="${isHi ? 2.6 : isAct ? 2.0 : 1.3}" />`,
-        `<text x="${p.x}" y="${p.y + 4}" text-anchor="middle" fill="var(--text)" font-size="11" font-weight="600">${g.id}</text>`
+        `<circle cx="${p.x}" cy="${p.y}" r="14" fill="var(--surface-2)" stroke="${stroke}" stroke-width="${isSelEnd ? 2.4 : inGroup ? 1.8 : 1.1}" opacity="${inGroup ? 1 : 0.35}" />`,
+        `<text x="${p.x}" y="${p.y + 4}" text-anchor="middle" fill="var(--text)" font-size="10.5" font-weight="600" opacity="${inGroup ? 1 : 0.4}">${gid}</text>`
       );
     }
 
-    const topoSvgWrap = $("#comm-topo-svg");
-    if (topoSvgWrap) {
-      topoSvgWrap.innerHTML = `<svg viewBox="0 0 ${svgW} ${svgH}" xmlns="http://www.w3.org/2000/svg">${svgParts.join("")}</svg>`;
-      const hoverBar = $("#comm-hover-bar");
-      topoSvgWrap.querySelectorAll(".topo-edge-group").forEach((el) => {
-        el.addEventListener("mouseenter", () => {
-          if (hoverBar) hoverBar.textContent = el.dataset.tip || "";
-        });
-        el.addEventListener("mouseleave", () => {
-          if (hoverBar) hoverBar.textContent = "悬停链路查看当前帧带宽与字节数；点击下方通信事件行可在拓扑中高亮其完整转发路径";
-        });
-      });
+    wrap.innerHTML = `<svg viewBox="0 0 ${svgW} ${svgH}" style="width:100%;max-height:330px;height:auto" xmlns="http://www.w3.org/2000/svg">${svgParts.join("")}</svg>`;
+    const hoverEl = $("#ct-topo-hover");
+    wrap.querySelectorAll(".topo-edge-group").forEach((el) => {
+      el.addEventListener("mouseenter", () => { if (hoverEl) hoverEl.textContent = el.dataset.tip || ""; });
+      el.addEventListener("mouseleave", () => { if (hoverEl) hoverEl.textContent = "点击右侧泳道箭头或下方任意具体流，可锁定高亮其完整逐跳路径与实时速率"; });
+    });
+  }
+
+  function renderCollectiveSwimlaneSvg(visFlows, flowStates, cursorNs) {
+    const ct = state.commTrace;
+    const detail = ct.detail;
+    const wrap = $("#ct-swimlane-svg");
+    if (!wrap || !detail) return;
+
+    const c = detail.collective;
+    const ranks = c.ranks.map(Number);
+    const W = 540;
+    const padL = 56, padR = 16, padT = 36, padB = 26;
+    const axisW = W - padL - padR;
+    const laneH = Math.max(30, Math.min(48, Math.floor(240 / Math.max(1, ranks.length))));
+    const H = padT + laneH * Math.max(1, ranks.length) + padB;
+    const spanNs = Math.max(1, c.end_ns - c.start_ns);
+    const xOf = (t) => padL + ((Math.max(c.start_ns, Math.min(c.end_ns, t)) - c.start_ns) / spanNs) * axisW;
+    const yOfRank = new Map();
+    ranks.forEach((r, i) => yOfRank.set(r, padT + i * laneH + laneH / 2));
+    const axisY = H - padB + 8;
+
+    const parts = [
+      `<defs>
+        <marker id="sw-arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#2ecc71"/></marker>
+        <marker id="sw-arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#4f8cff"/></marker>
+        <marker id="sw-arr-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#ef4444"/></marker>
+        <marker id="sw-arr-gold" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24"/></marker>
+        <marker id="sw-arr-gray" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="4.5" markerHeight="4.5" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"/></marker>
+      </defs>`,
+    ];
+
+    // Interactive background hit area for scrubbing along the actual time axis
+    parts.push(
+      `<rect data-sw-scrub="1" x="${padL}" y="0" width="${axisW}" height="${H}" fill="transparent" style="cursor:ew-resize" />`
+    );
+
+    // Time ticks (top labels + vertical dashed gridlines)
+    for (let k = 0; k <= 4; k++) {
+      const t = c.start_ns + (spanNs * k) / 4;
+      const x = xOf(t);
+      parts.push(
+        `<line x1="${x.toFixed(1)}" y1="${padT - 4}" x2="${x.toFixed(1)}" y2="${axisY}" stroke="var(--border)" stroke-dasharray="2 3" pointer-events="none" />`,
+        `<text x="${x.toFixed(1)}" y="12" text-anchor="middle" fill="var(--muted)" font-size="9.5" pointer-events="none">+${formatNs(t - c.start_ns)}</text>`
+      );
     }
 
-    // Current-frame communication events table
-    const tbody = $("#comm-events-body");
-    if (tbody) {
-      if (visFlows.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="8" class="muted" style="text-align:center;padding:12px">当前时间窗口内无匹配的端到端通信事件</td></tr>`;
-      } else {
-        tbody.innerHTML = visFlows.map((fl) => {
-          const fkey = `${fl.src}->${fl.dst}`;
-          const isSel = cv.selectedFlowKey === fkey;
-          const tagCls = fl.comm_type === "TP" ? "comm-tag-tp"
-            : fl.comm_type === "PP" ? "comm-tag-pp" : "comm-tag-dp";
-          const pathTxt = (fl.paths || []).map((p) => p.join(" → ")).join("  |  ");
-          const sdCls = fl.max_slowdown >= 2.0 ? "comm-slowdown-high" : "";
-          return `<tr class="comm-flow-row${isSel ? " selected" : ""}" data-fkey="${escapeHtml(fkey)}">
-            <td><span class="comm-tag ${tagCls}">${escapeHtml(fl.comm_type)}</span></td>
-            <td><strong>GPU ${fl.src} → GPU ${fl.dst}</strong></td>
-            <td><code>${escapeHtml(pathTxt)}</code></td>
-            <td>${escapeHtml(fl.tier)}</td>
-            <td>${fl.count.toLocaleString()}</td>
-            <td>${formatBytes(fl.bytes)}</td>
-            <td>${formatNs(fl.avg_fct_ns)}</td>
-            <td class="${sdCls}">${fl.max_slowdown.toFixed(2)}×</td>
-          </tr>`;
-        }).join("");
-        tbody.querySelectorAll(".comm-flow-row").forEach((tr) => {
-          tr.addEventListener("click", () => {
-            const k = tr.dataset.fkey;
-            cv.selectedFlowKey = cv.selectedFlowKey === k ? null : k;
-            renderCommFrame(cv.frameIdx);
-          });
-        });
+    // Rank lanes + entry/exit bars (shows compute skew!)
+    const rankTimings = c.rank_timings || {};
+    ranks.forEach((r) => {
+      const y = yOfRank.get(r);
+      parts.push(
+        `<text x="${padL - 8}" y="${y + 4}" text-anchor="end" fill="var(--text)" font-size="11" font-weight="600" pointer-events="none">GPU ${r}</text>`,
+        `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--border)" stroke-width="1" pointer-events="none" />`
+      );
+      const rt = rankTimings[String(r)];
+      if (Array.isArray(rt) && rt.length === 2) {
+        const x1 = xOf(rt[0]), x2 = xOf(rt[1]);
+        parts.push(`<rect x="${x1.toFixed(1)}" y="${(y - 5).toFixed(1)}" width="${Math.max(2, x2 - x1).toFixed(1)}" height="10" rx="3" fill="rgba(79,140,255,0.16)" stroke="rgba(79,140,255,0.4)" pointer-events="none" />`);
       }
+    });
+
+    // Concrete flows as diagonal arrows
+    visFlows.slice(0, 120).forEach((fl) => {
+      const y1 = yOfRank.get(fl.src);
+      const y2 = yOfRank.get(fl.dst);
+      if (y1 == null || y2 == null) return;
+      const x1 = xOf(fl.start_ns);
+      const x2 = xOf(fl.end_ns);
+      const st = flowStates.get(fl.sf_id) || "inflight";
+      const isSel = fl.sf_id === ct.selectedSfId;
+      const col = isSel ? "#fbbf24" : fl.fault_hit ? "#ef4444" : st === "inflight" ? "#2ecc71" : st === "done" ? "#4f8cff" : "#94a3b8";
+      const mk = isSel ? "url(#sw-arr-gold)" : fl.fault_hit ? "url(#sw-arr-red)" : st === "inflight" ? "url(#sw-arr-green)" : st === "done" ? "url(#sw-arr-blue)" : "url(#sw-arr-gray)";
+      const tip = `流 #${fl.sf_id} (sport=${fl.sport}): GPU ${fl.src}→${fl.dst} | ${formatBytes(fl.size_bytes)} | FCT ${formatNs(fl.fct_ns)} | 路径 ${fl.path_start}`;
+      parts.push(
+        `<g class="topo-edge-group" data-sfid="${fl.sf_id}">` +
+          `<title>${escapeHtml(tip)}</title>` +
+          `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${Math.max(x1 + 3, x2).toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${col}" stroke-width="${isSel ? 3.2 : st === "inflight" ? 2.2 : 1.5}" opacity="${st === "pending" ? 0.45 : 0.92}" marker-end="${mk}" />` +
+          `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${Math.max(x1 + 3, x2).toFixed(1)}" y2="${y2.toFixed(1)}" stroke="transparent" stroke-width="10" />` +
+        `</g>`
+      );
+    });
+
+    // Bottom interactive micro-timeline axis track aligned 1:1 with [padL, W - padR]
+    const cx = xOf(cursorNs);
+    const relLabel = `+${formatNs(Math.max(0, cursorNs - c.start_ns))}`;
+    const tagW = Math.max(44, relLabel.length * 5.6 + 10);
+    const tagX = Math.max(padL, Math.min(W - padR - tagW, cx - tagW / 2));
+    parts.push(
+      `<g data-sw-scrub="1" style="cursor:ew-resize">` +
+        `<rect x="${padL}" y="${(axisY - 3).toFixed(1)}" width="${axisW}" height="6" rx="3" fill="rgba(148,163,184,0.38)" stroke="var(--border)" stroke-width="0.8" />` +
+        `<rect x="${padL}" y="${(axisY - 3).toFixed(1)}" width="${Math.max(0, cx - padL).toFixed(1)}" height="6" rx="3" fill="#fbbf24" />` +
+        `<line x1="${cx.toFixed(1)}" y1="${padT - 5}" x2="${cx.toFixed(1)}" y2="${axisY}" stroke="#fbbf24" stroke-width="2" />` +
+        `<line x1="${cx.toFixed(1)}" y1="${padT - 5}" x2="${cx.toFixed(1)}" y2="${axisY}" stroke="transparent" stroke-width="14" />` +
+        `<polygon points="${(cx - 5).toFixed(1)},${padT - 9} ${(cx + 5).toFixed(1)},${padT - 9} ${cx.toFixed(1)},${padT - 3}" fill="#fbbf24" />` +
+        `<rect x="${(cx - 9).toFixed(1)}" y="${(axisY - 7).toFixed(1)}" width="18" height="14" rx="7" fill="#fbbf24" stroke="#0f172a" stroke-width="1.5" />` +
+        `<line x1="${(cx - 2.5).toFixed(1)}" y1="${(axisY - 3).toFixed(1)}" x2="${(cx - 2.5).toFixed(1)}" y2="${(axisY + 3).toFixed(1)}" stroke="#0f172a" stroke-width="1.2" stroke-linecap="round" />` +
+        `<line x1="${(cx + 2.5).toFixed(1)}" y1="${(axisY - 3).toFixed(1)}" x2="${(cx + 2.5).toFixed(1)}" y2="${(axisY + 3).toFixed(1)}" stroke="#0f172a" stroke-width="1.2" stroke-linecap="round" />` +
+        `<rect x="${tagX.toFixed(1)}" y="${(padT - 21).toFixed(1)}" width="${tagW.toFixed(1)}" height="13" rx="3" fill="#fbbf24" />` +
+        `<text x="${(tagX + tagW / 2).toFixed(1)}" y="${(padT - 11.5).toFixed(1)}" text-anchor="middle" fill="#0f172a" font-size="9" font-weight="700" pointer-events="none">${escapeHtml(relLabel)}</text>` +
+      `</g>`
+    );
+
+    wrap.innerHTML = `<svg id="ct-swimlane-svg-el" viewBox="0 0 ${W} ${H}" style="width:100%;max-height:340px;height:auto;user-select:none;touch-action:none" xmlns="http://www.w3.org/2000/svg">${parts.join("")}</svg>`;
+
+    const svgEl = wrap.querySelector("#ct-swimlane-svg-el");
+    const updateCursorFromClientX = (clientX) => {
+      const liveSvg = $("#ct-swimlane-svg-el");
+      if (!liveSvg) return;
+      let svgX;
+      const ctm = liveSvg.getScreenCTM && liveSvg.getScreenCTM();
+      if (ctm) {
+        const pt = liveSvg.createSVGPoint();
+        pt.x = clientX;
+        pt.y = 0;
+        svgX = pt.matrixTransform(ctm.inverse()).x;
+      } else {
+        const rect = liveSvg.getBoundingClientRect();
+        svgX = ((clientX - rect.left) / Math.max(1, rect.width)) * W;
+      }
+      const frac = Math.max(0, Math.min(1, (svgX - padL) / axisW));
+      ct.microCursorNs = Math.round(c.start_ns + frac * spanNs);
+      renderCollectiveInspectorDynamic();
+    };
+
+    if (svgEl) {
+      svgEl.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0) return;
+        const sfGroup = e.target.closest("[data-sfid]");
+        const onScrub = e.target.closest("[data-sw-scrub]");
+        if (!sfGroup && !onScrub) return;
+
+        const startX = e.clientX;
+        let dragged = false;
+
+        if (!sfGroup) {
+          stopCommPlayback();
+          updateCursorFromClientX(e.clientX);
+        }
+
+        const onMove = (ev) => {
+          if (!dragged && Math.abs(ev.clientX - startX) < 3) return;
+          if (!dragged) {
+            dragged = true;
+            stopCommPlayback();
+          }
+          updateCursorFromClientX(ev.clientX);
+        };
+        const onUp = () => {
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+          window.removeEventListener("pointercancel", onUp);
+          if (!dragged && sfGroup) {
+            selectConcreteFlow(Number(sfGroup.dataset.sfid));
+          }
+        };
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+        window.addEventListener("pointercancel", onUp);
+      });
+    }
+  }
+
+  function renderCollectiveFlowsTable(visFlows, flowStates) {
+    const ct = state.commTrace;
+    const c = ct.detail?.collective;
+    const tbody = $("#ct-flows-tbody");
+    if (!tbody || !c) return;
+    if (visFlows.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="8" class="muted" style="text-align:center;padding:10px">当前步骤无具体流记录</td></tr>`;
+      return;
+    }
+
+    tbody.innerHTML = visFlows.map((fl) => {
+      const st = flowStates.get(fl.sf_id) || "inflight";
+      const stHtml = st === "inflight"
+        ? `<span class="ct-state-badge ct-st-inflight">🟢 传输中</span>`
+        : st === "done"
+        ? `<span class="ct-state-badge ct-st-done">🔵 已完成</span>`
+        : `<span class="ct-state-badge ct-st-pending">⚪ 待触发</span>`;
+      const isSel = fl.sf_id === ct.selectedSfId ? " selected" : "";
+      const legBadge = fl.leg === 1 ? ` <span class="comm-tag comm-tag-tp">PXN第1跳</span>`
+        : fl.leg === 2 ? ` <span class="comm-tag comm-tag-dp">PXN第2跳</span>` : "";
+      const phaseShort = (fl.phase_op || "").replace("REDUCE_SCATTER", "RS").replace("ALL_GATHER", "AG").replace("ALL_REDUCE", "AR").replace("ALL_TO_ALL", "A2A");
+      const pathVis = (fl.path_start || "").split(">").join(" → ");
+      const rerouteVis = fl.rerouted ? `<br/><small style="color:var(--warn)">↪ 重路由 → ${escapeHtml((fl.path_end || "").split(">").join(" → "))}</small>` : "";
+      const sdCls = fl.slowdown >= 2.0 ? "comm-slowdown-high" : "";
+      const fHit = fl.fault_hit ? ` <span class="comm-tag comm-tag-fault">⚡${escapeHtml(fl.fault_hit)}</span>` : "";
+      const portTxt = fl.sport ? `:${fl.sport} → :${fl.dport}` : "";
+      return `<tr class="comm-flow-row${isSel}" data-sfid="${fl.sf_id}">
+        <td>${stHtml}</td>
+        <td>P${fl.phase_idx} ${escapeHtml(phaseShort)} · Step ${fl.step_idx}${fl.nccl_fid >= 0 ? ` <small class="muted">fid=${fl.nccl_fid}</small>` : ""}</td>
+        <td><strong>GPU ${fl.src} → GPU ${fl.dst}</strong><small class="muted">${escapeHtml(portTxt)}</small>${legBadge}</td>
+        <td><code>${escapeHtml(pathVis)}</code>${rerouteVis}</td>
+        <td>${formatBytes(fl.size_bytes)}</td>
+        <td>+${formatNs(Math.max(0, fl.start_ns - c.start_ns))} ~ +${formatNs(Math.max(0, fl.end_ns - c.start_ns))}</td>
+        <td><strong>${formatNs(fl.fct_ns)}</strong>${fl.standalone_fct_ns ? ` <small class="muted">/ ${formatNs(fl.standalone_fct_ns)}</small>` : ""}</td>
+        <td class="${sdCls}">${Number(fl.slowdown || 1).toFixed(2)}×${fHit}</td>
+      </tr>`;
+    }).join("");
+
+    tbody.querySelectorAll("[data-sfid]").forEach((tr) => {
+      tr.addEventListener("click", () => selectConcreteFlow(Number(tr.dataset.sfid)));
+    });
+  }
+
+  async function selectConcreteFlow(sfId) {
+    const ct = state.commTrace;
+    if (ct.selectedSfId === sfId) {
+      ct.selectedSfId = null;
+      const rbox = $("#ct-rate-box");
+      if (rbox) rbox.classList.add("hidden");
+      renderCollectiveInspectorDynamic();
+      return;
+    }
+    ct.selectedSfId = sfId;
+    renderCollectiveInspectorDynamic();
+
+    const flows = getCollectiveConcreteFlows(ct.detail);
+    const fl = flows.find((f) => f.sf_id === sfId);
+    const rbox = $("#ct-rate-box");
+    if (!fl || !rbox || !fl.sport) {
+      if (rbox) rbox.classList.add("hidden");
+      return;
+    }
+    rbox.classList.remove("hidden");
+    rbox.innerHTML = `<div class="muted" style="font-size:12px">正在加载具体流 GPU ${fl.src}:${fl.sport} → GPU ${fl.dst} 的实时发送速率曲线...</div>`;
+    try {
+      const res = await api(
+        `/api/runs/${encodeURIComponent(ct.runId)}/comm-trace/flow-rate?src=${fl.src}&dst=${fl.dst}&sport=${fl.sport}&start_ns=${fl.start_ns}&end_ns=${fl.end_ns}`
+      );
+      if (ct.selectedSfId !== sfId) return;
+      const pts = res.points || [];
+      if (pts.length === 0) {
+        rbox.innerHTML = `<div class="muted" style="font-size:12px">具体流 GPU ${fl.src}:${fl.sport} → GPU ${fl.dst}（${formatBytes(fl.size_bytes)}，FCT ${formatNs(fl.fct_ns)}）：qp_rate.csv 中无采样点。</div>`;
+        return;
+      }
+      const W = 720, H = 86, pL = 48, pR = 14, pT = 12, pB = 18;
+      const t0 = pts[0].time_ns;
+      const t1 = Math.max(t0 + 1, pts[pts.length - 1].time_ns);
+      const maxR = Math.max(1, ...pts.map((p) => p.rate_gbps));
+      const dPath = pts.map((p, i) => {
+        const x = pL + ((p.time_ns - t0) / (t1 - t0)) * (W - pL - pR);
+        const y = pT + (1 - p.rate_gbps / maxR) * (H - pT - pB);
+        return `${i === 0 ? "M" : "L"} ${x.toFixed(1)} ${y.toFixed(1)}`;
+      }).join(" ");
+      rbox.innerHTML = `
+        <div class="ct-pane-title">
+          <span>单流拥塞控制速率曲线：GPU ${fl.src}:${fl.sport} → GPU ${fl.dst} (${escapeHtml(fl.path_start.split(">").join("→"))})</span>
+          <span>峰值 ${maxR.toFixed(1)} Gbps · ${pts.length} 个速率点</span>
+        </div>
+        <svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">
+          <line x1="${pL}" y1="${pT}" x2="${W - pR}" y2="${pT}" stroke="var(--border)" stroke-dasharray="2 3"/>
+          <line x1="${pL}" y1="${H - pB}" x2="${W - pR}" y2="${H - pB}" stroke="var(--border)"/>
+          <text x="${pL - 5}" y="${pT + 4}" text-anchor="end" fill="var(--muted)" font-size="9.5">${maxR.toFixed(0)}G</text>
+          <text x="${pL - 5}" y="${H - pB + 3}" text-anchor="end" fill="var(--muted)" font-size="9.5">0G</text>
+          <path d="${dPath}" fill="none" stroke="#fbbf24" stroke-width="2" />
+          <text x="${pL}" y="${H - 4}" fill="var(--muted)" font-size="9.5">${formatMsExact(t0)}</text>
+          <text x="${W - pR}" y="${H - 4}" text-anchor="end" fill="var(--muted)" font-size="9.5">${formatMsExact(t1)}</text>
+        </svg>
+      `;
+    } catch (err) {
+      rbox.innerHTML = `<div class="muted" style="font-size:12px">速率曲线加载失败：${escapeHtml(err.message)}</div>`;
     }
   }
 
@@ -2312,7 +3358,7 @@
     };
     es.addEventListener("done", () => {
       es.close();
-      refreshRuns();
+      refreshRuns({ afterMutation: true });
     });
     es.onerror = () => {
       es.close();
@@ -2353,6 +3399,7 @@
       if (!name) return;
       if (name === "__default_16gpu__") {
         state.spec = await api("/api/defaults");
+        syncClusterHardwareDefaults(state.spec.cluster);
         syncAllViews();
         saveDraft();
         return;
@@ -2363,6 +3410,7 @@
         data.ns3 = buildDefaultNs3ForCluster(data);
       }
       state.spec.cluster = data;
+      syncClusterHardwareDefaults(state.spec.cluster);
       state.spec.cluster_ref = `configs/cluster/${name}`;
       if (!state.spec.cli.network_backend) state.spec.cli.network_backend = "ns3";
       syncBackendSpecificFields(state.spec.cli.network_backend);
@@ -2381,7 +3429,7 @@
     $("#max-concurrent").addEventListener("change", async (e) => {
       const val = Math.max(1, parseInt(e.target.value, 10) || 8);
       const res = await api("/api/settings", { method: "PUT", body: JSON.stringify({ max_concurrent: val }) });
-      e.target.value = res.max_concurrent;
+      renderRunSettings(res);
     });
 
     $("#cluster-link-bw").addEventListener("change", (e) => {
@@ -2397,14 +3445,25 @@
       onSpecMutated();
     });
 
+    $("#cluster-dp-mode")?.addEventListener("change", (e) => {
+      setClusterDpMode(e.target.value === "on");
+      renderCluster();
+      onSpecMutated();
+    });
+
     $("#btn-add-node").addEventListener("click", () => {
+      const defaultHw = state.catalog.hardware[0]?.name || "RTXPRO6000";
+      const newInst = {
+        model_name: state.catalog.models[0]?.id || "meta-llama/Llama-3.1-8B",
+        hardware: defaultHw,
+        num_npus: 1, tp_size: 1, pp_size: 1, ep_size: 1,
+        pd_type: null,
+      };
+      if (isClusterDpEnabled()) newInst.dp_group = "A";
+      applyHardwareDefaultsToInstance(newInst, { overwrite: true });
       state.spec.cluster.nodes.push({
         num_instances: 1,
-        instances: [{
-          model_name: state.catalog.models[0]?.id || "meta-llama/Llama-3.1-8B",
-          hardware: state.catalog.hardware[0]?.name || "RTXPRO6000",
-          num_npus: 1, tp_size: 1, pp_size: 1, ep_size: 1,
-        }],
+        instances: [newInst],
       });
       renderCluster();
       onSpecMutated();
@@ -2449,6 +3508,13 @@
       else ns3.config.ENABLE_TRACE = Number(e.target.value);
       onSpecMutated();
     });
+    $("#ns3-comm-trace").addEventListener("change", (e) => {
+      const ns3 = ensureNs3();
+      ns3.config = ns3.config || {};
+      if (e.target.value === "") delete ns3.config.ENABLE_COMM_TRACE;
+      else ns3.config.ENABLE_COMM_TRACE = Number(e.target.value);
+      onSpecMutated();
+    });
     $("#ns3-host-delay").addEventListener("change", (e) => {
       const ns3 = ensureNs3();
       if (e.target.value === "") delete ns3.host_dispatch_latency_ns;
@@ -2481,6 +3547,22 @@
       else ns3.pxn_chunk = parseInt(e.target.value, 10);
       onSpecMutated();
     });
+    $("#ns3-nccl").addEventListener("change", (e) => {
+      const ns3 = ensureNs3();
+      const val = e.target.value;
+      if (!val) {
+        delete ns3.nccl;
+      } else {
+        const prev = (ns3.nccl && typeof ns3.nccl === "object") ? { ...ns3.nccl } : {};
+        if (val === "auto") prev.algo = "auto";
+        else if (val === "ring") prev.algo = ["ring"];
+        else if (val === "tree") prev.algo = ["tree", "ring"];
+        else if (val === "nvls_tree") prev.algo = ["nvls_tree", "ring"];
+        if (prev.pxn == null) prev.pxn = true;
+        ns3.nccl = prev;
+      }
+      onSpecMutated();
+    });
     $("#ns3-payload").addEventListener("change", (e) => {
       const ns3 = ensureNs3();
       if (e.target.value === "") delete ns3.packet_payload_size;
@@ -2501,14 +3583,25 @@
       if (on) {
         state.spec.cli.keep_inputs = true;
         ns3.config.ENABLE_NETWORK_MONITOR = 1;
+        if (ns3.config.ENABLE_COMM_TRACE == null) ns3.config.ENABLE_COMM_TRACE = 2;
         ns3.dump_routes = true;
       }
       renderNetwork();
       renderCliFlags();
       onSpecMutated();
     });
+    ["#autogen-mode", "#autogen-spines", "#autogen-nvlink-bw", "#autogen-rdma-bw", "#autogen-uplink-bw"].forEach((sel) => {
+      const el = $(sel);
+      if (el) el.addEventListener("input", updateAutogenRatioHint);
+      if (el) el.addEventListener("change", updateAutogenRatioHint);
+    });
     $("#btn-autogen-topo").addEventListener("click", () => {
-      state.spec.cluster.ns3 = buildDefaultNs3ForCluster(state.spec.cluster);
+      const generated = buildDefaultNs3ForCluster(state.spec.cluster, getAutogenOptions());
+      const ns3 = ensureNs3();
+      if (generated.switches !== undefined) ns3.switches = generated.switches;
+      else delete ns3.switches;
+      if (generated.links !== undefined) ns3.links = generated.links;
+      else delete ns3.links;
       renderNetwork();
       onSpecMutated();
     });
@@ -2612,6 +3705,7 @@
         } else {
           state.spec.cluster = obj;
         }
+        syncClusterHardwareDefaults(state.spec.cluster);
         syncAllViews();
       } catch (err) {
         alert(`JSON 格式错误：${err.message}`);
@@ -2654,6 +3748,7 @@
           const data = await api(`/api/saved/${encodeURIComponent(item.name)}`);
           if (data.spec_version && data.cluster) state.spec = data;
           else state.spec.cluster = data;
+          syncClusterHardwareDefaults(state.spec.cluster);
           $("#saved-modal").classList.add("hidden");
           syncAllViews();
         });
@@ -2681,6 +3776,7 @@
     $("#btn-apply-raw-json").addEventListener("click", () => {
       try {
         state.spec.cluster = JSON.parse($("#raw-cluster-json").value);
+        syncClusterHardwareDefaults(state.spec.cluster);
         syncAllViews();
       } catch (err) {
         alert(`JSON 格式错误：${err.message}`);
@@ -2696,14 +3792,17 @@
       try {
         const res = await api("/api/runs", { method: "POST", body: JSON.stringify(state.spec) });
         $$('.nav-item[data-tab="runs"]')[0].click();
-        await refreshRuns();
+        await refreshRuns({ afterMutation: true });
         await selectRun(res.run_id);
       } catch (err) {
         alert(`提交仿真失败：${err.message}`);
       }
     });
 
-    $("#btn-refresh-runs").addEventListener("click", refreshRuns);
+    $("#btn-refresh-runs").addEventListener("click", () => {
+      updateTaskPolling({ refreshNow: true });
+      api("/api/settings").then(renderRunSettings).catch(console.error);
+    });
     $("#log-stream-select").addEventListener("change", () => {
       if (state.selectedRunId) startLogStream(state.selectedRunId);
     });
@@ -2725,8 +3824,7 @@
 
     state.cliMeta = cliMeta;
     state.catalog = { models, hardware, clusters, workloads };
-    $("#max-concurrent").value = settings.max_concurrent;
-    $("#disk-usage").textContent = `webui_runs 占用：${formatBytes(settings.runs_disk_bytes)}`;
+    renderRunSettings(settings);
 
     $("#template-select").innerHTML =
       `<option value="">-- 选择配置模板 --</option>` +
@@ -2752,9 +3850,8 @@
       state.spec = await api("/api/defaults");
     }
 
+    syncClusterHardwareDefaults(state.spec.cluster);
     syncAllViews();
-    await refreshRuns();
-
     // Restore last active tab (URL hash takes priority over localStorage)
     let savedTab = (window.location.hash || "").replace(/^#/, "");
     if (!savedTab) {
@@ -2763,6 +3860,7 @@
     if (savedTab && $(`.nav-item[data-tab="${savedTab}"]`)) {
       activateTab(savedTab);
     }
+    if (state.activeTab !== "runs") refreshRuns(); // Populate the navigation badge once.
     if (savedTab === "runs") {
       let lastRun = "";
       try { lastRun = localStorage.getItem(SELECTED_RUN_KEY) || ""; } catch {}
@@ -2771,11 +3869,607 @@
       }
     }
 
-    setInterval(refreshRuns, 5000);
+    document.addEventListener("visibilitychange", () => {
+      updateTaskPolling({ refreshNow: !document.hidden });
+    });
+    setInterval(() => {
+      document.querySelectorAll("strong[data-running-start]").forEach((el) => {
+        el.textContent = formatDuration(el.dataset.runningStart, null, "running");
+      });
+    }, 1000);
+  }
+
+  // =========================================================================
+  // Profiler Inventory, Acquisition Config, SSH Probe & Job Queue
+  // =========================================================================
+  const profState = {
+    inventory: null,
+    sshTargets: [],
+    selectedJobId: null,
+    logES: null,
+    lastActiveCount: 0,
+    initialized: false,
+  };
+
+  const PROF_STATUS_ZH = {
+    queued: "排队中",
+    running: "采集中",
+    syncing: "回传中",
+    succeeded: "已完成",
+    failed: "失败",
+    cancelled: "已取消",
+  };
+
+  function collectProfilerSpec() {
+    const cmd = $("#prof-cmd").value;
+    const execMode = $("#prof-exec-mode").value;
+    const spec = {
+      cmd,
+      model: $("#prof-model").value,
+      hardware: ($("#prof-hardware").value || "").trim(),
+      tp: ($("#prof-tp").value || "").trim(),
+      tp_refresh: parseInt($("#prof-tp-refresh").value, 10) || 1,
+      group: $("#prof-slice-group").value,
+      hw_npus: parseInt($("#prof-hw-npus").value, 10) || 2,
+      variant: ($("#prof-variant").value || "").trim() || null,
+      dp_degrees: ($("#prof-dp").value || "").trim() || null,
+      ep_degrees: ($("#prof-ep").value || "").trim() || null,
+      max_model_len: parseInt($("#prof-max-model-len").value, 10) || null,
+      max_num_batched_tokens: parseInt($("#prof-max-batched").value, 10) || null,
+      max_num_seqs: parseInt($("#prof-max-seqs").value, 10) || null,
+      gpu_memory_utilization: parseFloat($("#prof-gpu-util").value) || null,
+      profile_mtp: Boolean($("#prof-mtp").checked),
+      exec: {
+        mode: execMode,
+        gpu_devices: ($("#prof-gpu-devices").value || "").trim(),
+        docker_image: ($("#prof-docker-image").value || "").trim() || "vllm/vllm-openai:v0.31.0",
+        hf_token: ($("#prof-hf-token").value || "").trim(),
+        ssh_target: ($("#prof-ssh-target").value || "").trim(),
+        ssh_port: parseInt($("#prof-ssh-port").value, 10) || 22,
+        ssh_key: ($("#prof-ssh-key")?.value || "").trim(),
+        ssh_password: ($("#prof-ssh-password")?.value || "").trim(),
+        remote_repo: ($("#prof-ssh-repo").value || "").trim(),
+        remote_runtime: $("#prof-ssh-docker").value,
+        remote_sudo: execMode === "ssh" && $("#prof-ssh-sudo").checked,
+        auto_rsync: Boolean($("#prof-ssh-rsync").checked),
+      },
+    };
+    return spec;
+  }
+
+  function updateProfilerFormVisibility() {
+    const cmd = $("#prof-cmd").value;
+    const mode = $("#prof-exec-mode").value;
+    const needsGpu = !["refit-skew", "plan-skew"].includes(cmd);
+
+    $("#prof-field-model").classList.toggle("hidden", cmd === "hardware");
+    $("#prof-field-tp").classList.toggle("hidden", cmd === "hardware");
+    $("#prof-slice-row").classList.toggle("hidden", cmd !== "slice");
+    $("#prof-hw-row").classList.toggle("hidden", cmd !== "hardware");
+
+    $("#prof-field-gpus").classList.toggle("hidden", !needsGpu);
+    const sshRuntime = $("#prof-ssh-docker").value;
+    const usesContainer = (mode === "docker" || mode === "nerdctl") || (mode === "ssh" && (sshRuntime === "docker" || sshRuntime === "nerdctl"));
+    $("#prof-field-docker-img").classList.toggle("hidden", !usesContainer);
+    $("#prof-field-hf-token").classList.toggle("hidden", mode === "ssh" || !needsGpu);
+    $("#prof-ssh-panel").classList.toggle("hidden", mode !== "ssh");
+  }
+
+  async function refreshProfilerCommandPreview() {
+    updateProfilerFormVisibility();
+    const spec = collectProfilerSpec();
+    const errBox = $("#prof-form-errors");
+    const pre = $("#prof-cmd-preview");
+    try {
+      const res = await api("/api/profiler/command", {
+        method: "POST",
+        body: JSON.stringify(spec),
+      });
+      if (res.errors && res.errors.length) {
+        errBox.classList.remove("hidden");
+        errBox.innerHTML = `<strong>参数提示</strong><ul>${res.errors.map((e) => `<li>${escapeHtml(e)}</li>`).join("")}</ul>`;
+      } else {
+        errBox.classList.add("hidden");
+      }
+      let txt = res.display_shell || res.profiler_cmd || "";
+      if (res.display_rsync) {
+        txt += `\n# 采集完成后自动同步命令：\n${res.display_rsync}`;
+      }
+      pre.textContent = txt;
+    } catch (err) {
+      pre.textContent = `# 命令预览异常：${err.message}`;
+    }
+  }
+
+  function prefillProfilerForm(opts) {
+    if (opts.cmd) $("#prof-cmd").value = opts.cmd;
+    if (opts.model) $("#prof-model").value = opts.model;
+    if (opts.hardware) $("#prof-hardware").value = opts.hardware;
+    if (opts.tp) $("#prof-tp").value = opts.tp;
+    if (opts.variant != null) $("#prof-variant").value = opts.variant;
+    refreshProfilerCommandPreview();
+    $("#prof-form-card")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  function renderProfilerInventory() {
+    const inv = profState.inventory;
+    if (!inv) return;
+
+    // 1. Environment banner
+    const env = inv.env || {};
+    const banner = $("#prof-env-banner");
+    if (banner) {
+      if (env.has_gpu) {
+        banner.className = "banner banner-ok";
+        banner.innerHTML = `<strong>本机 GPU 可用</strong>：检测到 ${env.gpus.length} 张 GPU（${escapeHtml(env.gpus[0] || "")}）${env.has_docker ? ` · ${escapeHtml(env.docker_version)}` : ""}`;
+      } else {
+        banner.className = "banner banner-warn";
+        banner.innerHTML = `<strong>当前宿主环境未检测到 NVIDIA GPU</strong>（无 <code>nvidia-smi</code>）：本机仅支持执行 <code>refit-skew</code> / <code>plan-skew</code> 等离线任务；如需执行 GPU 采集，请切换至 <strong>远程 SSH GPU 节点</strong> 执行并自动同步，或通过右上角导入离线性能包。`;
+      }
+    }
+
+    // 2. Hardware cards
+    const cardsEl = $("#prof-hw-cards");
+    const hwCards = inv.hardware_cards || [];
+    cardsEl.innerHTML = hwCards.length
+      ? hwCards.map((hw) => {
+          const mem = hw.npu_mem || {};
+          const memStr = mem.mem_size != null ? `${mem.mem_size} GB · ${mem.mem_bw ?? "?"} GB/s` : "未配置";
+          const synTag = hw.synthetic_models > 0 ? `<span class="prof-tag prof-tag-warn">合成 ${hw.synthetic_models}</span>` : "";
+          const hwYamlTag = hw.has_hardware_yaml
+            ? `<span class="prof-tag prof-tag-ok">hardware.yaml ✓</span>`
+            : `<span class="prof-tag prof-tag-warn">缺 hardware.yaml</span>`;
+          return `
+            <div class="prof-hw-card">
+              <h4><span>${escapeHtml(hw.name)}</span>${hwYamlTag}</h4>
+              <div class="muted" style="font-size:12px">显存规格：${escapeHtml(memStr)}</div>
+              <div style="font-size:12px">
+                <span class="prof-tag prof-tag-ok">实测 ${hw.measured_models} 模型</span>
+                ${synTag}
+                <span class="muted">${formatBytes(hw.total_bytes || 0)}</span>
+              </div>
+              <div class="actions" style="margin-top:4px">
+                <button class="btn btn-ghost btn-sm" data-hw-act="filter" data-hw="${escapeHtml(hw.name)}">查看模型</button>
+                <a class="btn btn-ghost btn-sm" style="text-decoration:none" href="/api/profiler/export?hardware=${encodeURIComponent(hw.name)}">导出整包</a>
+              </div>
+            </div>
+          `;
+        }).join("")
+      : `<div class="muted">profiler/perf/ 下暂无硬件目录</div>`;
+
+    cardsEl.querySelectorAll('[data-hw-act="filter"]').forEach((btn) => {
+      btn.addEventListener("click", () => {
+        $("#prof-filter-hw").value = btn.dataset.hw;
+        renderProfilerMatrix();
+      });
+    });
+
+    // Populate filter & form selects (preserve current selections)
+    const hwFilter = $("#prof-filter-hw");
+    const prevHwFilter = hwFilter.value;
+    hwFilter.innerHTML = `<option value="ALL">全部硬件 (${hwCards.length})</option>` +
+      hwCards.map((h) => `<option value="${escapeHtml(h.name)}">${escapeHtml(h.name)}</option>`).join("");
+    if (prevHwFilter && Array.from(hwFilter.options).some((o) => o.value === prevHwFilter)) {
+      hwFilter.value = prevHwFilter;
+    }
+
+    const hwList = $("#prof-hw-datalist");
+    hwList.innerHTML = hwCards.map((h) => `<option value="${escapeHtml(h.name)}"></option>`).join("");
+    if (!$("#prof-hardware").value && hwCards.length) {
+      $("#prof-hardware").value = hwCards[0].name;
+    }
+
+    const keyList = $("#prof-ssh-key-list");
+    if (keyList) {
+      keyList.innerHTML = (env.ssh_keys || []).map((k) => `<option value="${escapeHtml(k)}"></option>`).join("");
+    }
+
+    const modelSel = $("#prof-model");
+    const prevModel = modelSel.value;
+    modelSel.innerHTML = (inv.models || []).map((m) =>
+      `<option value="${escapeHtml(m.id)}">${escapeHtml(m.id)}${m.is_moe ? " [MoE]" : ""}${m.has_architecture_yaml ? "" : " (缺架构YAML)"}</option>`
+    ).join("");
+    if (prevModel && Array.from(modelSel.options).some((o) => o.value === prevModel)) {
+      modelSel.value = prevModel;
+    }
+
+    renderProfilerMatrix();
+  }
+
+  function renderProfilerMatrix() {
+    const inv = profState.inventory;
+    if (!inv) return;
+    const hwFilter = $("#prof-filter-hw").value || "ALL";
+    const statusFilter = $("#prof-filter-status").value || "all";
+    const q = ($("#prof-filter-q").value || "").trim().toLowerCase();
+
+    const bundleMap = new Map();
+    for (const b of inv.bundles || []) {
+      const k = `${b.hardware}::${b.model}`;
+      if (!bundleMap.has(k)) bundleMap.set(k, []);
+      bundleMap.get(k).push(b);
+    }
+
+    const hws = hwFilter === "ALL" ? (inv.hardware_cards || []).map((h) => h.name) : [hwFilter];
+    const rowsHtml = [];
+    for (const hw of hws) {
+      for (const m of inv.models || []) {
+        if (q && !m.id.toLowerCase().includes(q) && !(m.model_type || "").toLowerCase().includes(q)) {
+          continue;
+        }
+        const blist = bundleMap.get(`${hw}::${m.id}`) || [];
+        const present = blist.length > 0;
+        const onlySynth = present && blist.every((b) => b.synthetic);
+        if (statusFilter === "present" && !present) continue;
+        if (statusFilter === "missing" && present) continue;
+        if (statusFilter === "synthetic" && !onlySynth) continue;
+
+        const archBadge = m.has_architecture_yaml
+          ? `<span class="prof-tag prof-tag-ok">${escapeHtml(m.model_type || "ok")}</span>`
+          : `<span class="prof-tag prof-tag-warn">缺 YAML</span>`;
+
+        if (!present) {
+          rowsHtml.push(`
+            <tr>
+              <td><strong>${escapeHtml(hw)}</strong></td>
+              <td><code>${escapeHtml(m.id)}</code>${m.is_moe ? ' <span class="prof-tag">MoE</span>' : ""}</td>
+              <td>${archBadge}</td>
+              <td><span class="pill pill-muted">未采集</span></td>
+              <td class="muted">—</td>
+              <td class="muted">—</td>
+              <td class="muted">—</td>
+              <td class="actions">
+                <button class="btn btn-primary btn-sm" data-pm-act="profile" data-hw="${escapeHtml(hw)}" data-model="${escapeHtml(m.id)}">启动采集</button>
+                <button class="btn btn-ghost btn-sm" data-pm-act="coverage" data-hw="${escapeHtml(hw)}" data-model="${escapeHtml(m.id)}">覆盖率检测</button>
+              </td>
+            </tr>
+          `);
+        } else {
+          for (const b of blist) {
+            const srcPill = b.synthetic
+              ? `<span class="pill pill-warn" title="${escapeHtml(b.note)}">合成占位</span>`
+              : `<span class="pill pill-ok">Kineto 实测</span>`;
+            const tps = (b.tp_degrees || []).map((t) => `<span class="prof-tag">tp${t}</span>`).join("") || "—";
+            const cats = (b.categories || []).map((c) => `<span class="prof-tag">${escapeHtml(c)}</span>`).join("") || "—";
+            const metaLine = [formatBytes(b.size_bytes || 0), b.profiled_at ? b.profiled_at.slice(0, 10) : ""].filter(Boolean).join(" · ");
+            rowsHtml.push(`
+              <tr>
+                <td><strong>${escapeHtml(hw)}</strong></td>
+                <td><code>${escapeHtml(m.id)}</code></td>
+                <td>${archBadge}</td>
+                <td>${srcPill} <span class="prof-tag">${escapeHtml(b.variant)}</span></td>
+                <td>${tps}</td>
+                <td>${cats}</td>
+                <td class="muted" style="font-size:12px">${escapeHtml(metaLine)}</td>
+                <td class="actions">
+                  <button class="btn btn-secondary btn-sm" data-pm-act="profile" data-hw="${escapeHtml(hw)}" data-model="${escapeHtml(m.id)}" data-variant="${escapeHtml(b.variant)}">增量采集</button>
+                  ${b.has_skew_csv ? `<button class="btn btn-ghost btn-sm" data-pm-act="refit" data-hw="${escapeHtml(hw)}" data-model="${escapeHtml(m.id)}" data-variant="${escapeHtml(b.variant)}">重新拟合 Skew</button>` : ""}
+                  <a class="btn btn-ghost btn-sm" style="text-decoration:none" href="/api/profiler/export?hardware=${encodeURIComponent(hw)}&model=${encodeURIComponent(m.id)}">导出</a>
+                </td>
+              </tr>
+            `);
+          }
+        }
+      }
+    }
+
+    const tbody = $("#prof-matrix-body");
+    tbody.innerHTML = rowsHtml.length
+      ? rowsHtml.join("")
+      : `<tr><td colspan="8" class="muted" style="text-align:center;padding:16px">当前筛选条件下无匹配项</td></tr>`;
+
+    tbody.querySelectorAll("[data-pm-act]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const act = btn.dataset.pmAct;
+        const hw = btn.dataset.hw;
+        const model = btn.dataset.model;
+        const variant = btn.dataset.variant || "";
+        if (act === "refit") {
+          prefillProfilerForm({ cmd: "refit-skew", hardware: hw, model, variant });
+        } else if (act === "coverage") {
+          prefillProfilerForm({ cmd: "coverage", hardware: hw, model, variant });
+        } else {
+          prefillProfilerForm({ cmd: "profile", hardware: hw, model, variant });
+        }
+      });
+    });
+  }
+
+  async function refreshProfilerInventory() {
+    try {
+      profState.inventory = await api("/api/profiler/inventory");
+      renderProfilerInventory();
+      refreshProfilerCommandPreview();
+    } catch (err) {
+      console.error("Failed to load profiler inventory:", err);
+    }
+  }
+
+  async function refreshSshTargets() {
+    try {
+      profState.sshTargets = await api("/api/profiler/ssh-targets");
+      const sel = $("#prof-ssh-saved");
+      if (!sel) return;
+      sel.innerHTML = `<option value="">-- 手动填写 --</option>` +
+        profState.sshTargets.map((t, i) => {
+          const hint = t.ssh_host_hint && t.ssh_host_hint !== t.ssh_target ? `${t.ssh_target} → ${t.ssh_host_hint}` : t.ssh_target;
+          return `<option value="${i}">${escapeHtml(t.label || t.ssh_target)} (${escapeHtml(hint)})</option>`;
+        }).join("");
+    } catch {}
+  }
+
+  function closeProfilerLogStream() {
+    if (profState.logES) {
+      profState.logES.close();
+      profState.logES = null;
+    }
+  }
+
+  function selectProfilerJob(job) {
+    profState.selectedJobId = job.job_id;
+    closeProfilerLogStream();
+    $("#prof-log-title").textContent = `日志：${job.name} (${job.job_id})`;
+    const st = $("#prof-log-status");
+    st.textContent = PROF_STATUS_ZH[job.status] || job.status;
+    st.className = "pill " + (job.status === "succeeded" ? "pill-ok"
+      : job.status === "failed" ? "pill-err"
+      : (job.status === "running" || job.status === "syncing" || job.status === "queued") ? "pill-warn" : "pill-muted");
+
+    const logEl = $("#prof-log-view");
+    logEl.textContent = "";
+    const es = new EventSource(`/api/profiler/jobs/${encodeURIComponent(job.job_id)}/stream`);
+    profState.logES = es;
+    es.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg.text) {
+          logEl.textContent += msg.text;
+          logEl.scrollTop = logEl.scrollHeight;
+        }
+      } catch {}
+    };
+    es.addEventListener("done", () => {
+      closeProfilerLogStream();
+      refreshProfilerJobs({ afterMutation: true });
+    });
+    es.onerror = () => {
+      closeProfilerLogStream();
+    };
+  }
+
+  const refreshProfilerJobs = coalesceListRefresh(loadProfilerJobs);
+
+  async function loadProfilerJobs() {
+    try {
+      const jobs = await api("/api/profiler/jobs");
+      const activeCount = jobs.filter((j) => ["queued", "running", "syncing"].includes(j.status)).length;
+      const badge = $("#profiler-badge");
+      if (badge) {
+        badge.textContent = String(activeCount);
+        badge.classList.toggle("hidden", activeCount === 0);
+      }
+
+      // If an active profiler job just finished, refresh inventory + simulator hardware catalog!
+      if (profState.lastActiveCount > 0 && activeCount < profState.lastActiveCount) {
+        refreshProfilerInventory();
+        api("/api/hardware").then((hws) => {
+          state.catalog.hardware = hws;
+          renderCluster();
+        }).catch(() => {});
+      }
+      const countChanged = activeCount !== profState.lastActiveCount;
+      profState.lastActiveCount = activeCount;
+      if (countChanged && state.activeTab === "profiler") updateTaskPolling();
+
+      const tbody = $("#prof-jobs-body");
+      if (!tbody) return;
+      tbody.innerHTML = "";
+      if (!jobs.length) {
+        tbody.innerHTML = `<tr><td colspan="5" class="muted" style="text-align:center;padding:16px">暂无采集任务</td></tr>`;
+        return;
+      }
+
+      for (const j of jobs) {
+        const pillCls = j.status === "succeeded" ? "pill-ok"
+          : j.status === "failed" ? "pill-err"
+          : ["running", "syncing", "queued"].includes(j.status) ? "pill-warn" : "pill-muted";
+        const durStr = formatDuration(j.started_at, j.finished_at, j.status);
+        const runningAttr = (j.status === "running" || j.status === "syncing") && j.started_at
+          ? ` data-running-start="${escapeHtml(j.started_at)}"`
+          : "";
+        const tr = document.createElement("tr");
+        if (j.job_id === profState.selectedJobId) tr.classList.add("row-selected");
+        tr.innerHTML = `
+          <td><strong>${escapeHtml(j.name)}</strong><br/><small class="muted">${escapeHtml(j.job_id)}</small></td>
+          <td><span class="pill ${pillCls}">${escapeHtml(PROF_STATUS_ZH[j.status] || j.status)}</span>${j.error ? `<br/><small style="color:var(--err)">${escapeHtml(j.error)}</small>` : ""}</td>
+          <td><strong${runningAttr}>${escapeHtml(durStr)}</strong></td>
+          <td><span class="prof-tag">${escapeHtml(j.exec_mode)}</span></td>
+          <td class="actions">
+            <button class="btn btn-secondary btn-sm" data-pj="view">日志</button>
+            ${(j.status === "failed" || j.status === "cancelled") ? '<button class="btn btn-secondary btn-sm" data-pj="retry">重试</button>' : ""}
+            ${["queued", "running", "syncing"].includes(j.status) ? '<button class="btn btn-danger btn-sm" data-pj="cancel">取消</button>' : ""}
+            <button class="btn btn-ghost btn-sm" data-pj="del">删除</button>
+          </td>
+        `;
+        tr.querySelector('[data-pj="view"]').addEventListener("click", () => selectProfilerJob(j));
+        const cancelBtn = tr.querySelector('[data-pj="cancel"]');
+        if (cancelBtn) {
+          cancelBtn.addEventListener("click", async () => {
+            await api(`/api/profiler/jobs/${encodeURIComponent(j.job_id)}/cancel`, { method: "POST" });
+            refreshProfilerJobs({ afterMutation: true });
+          });
+        }
+        const retryBtn = tr.querySelector('[data-pj="retry"]');
+        if (retryBtn) {
+          retryBtn.addEventListener("click", async () => {
+            const res = await api(`/api/profiler/jobs/${encodeURIComponent(j.job_id)}/retry`, { method: "POST" });
+            await refreshProfilerJobs({ afterMutation: true });
+            if (res.record) selectProfilerJob(res.record);
+          });
+        }
+        tr.querySelector('[data-pj="del"]').addEventListener("click", async () => {
+          if (!confirm(`确定删除采集记录 ${j.job_id}？`)) return;
+          await api(`/api/profiler/jobs/${encodeURIComponent(j.job_id)}`, { method: "DELETE" });
+          if (profState.selectedJobId === j.job_id) {
+            profState.selectedJobId = null;
+            closeProfilerLogStream();
+            $("#prof-log-view").textContent = "请选择左侧采集任务查看实时输出...";
+          }
+          refreshProfilerJobs({ afterMutation: true });
+        });
+        tbody.appendChild(tr);
+      }
+    } catch {}
+  }
+
+  async function refreshProfilerTab() {
+    if (!profState.initialized) {
+      initProfilerListeners();
+      profState.initialized = true;
+      await Promise.all([refreshProfilerInventory(), refreshSshTargets()]);
+    }
+  }
+
+  function initProfilerListeners() {
+    $("#btn-prof-refresh")?.addEventListener("click", () => refreshProfilerInventory());
+    $("#btn-prof-jobs-refresh")?.addEventListener("click", () => updateTaskPolling({ refreshNow: true }));
+    $("#prof-filter-hw")?.addEventListener("change", () => renderProfilerMatrix());
+    $("#prof-filter-status")?.addEventListener("change", () => renderProfilerMatrix());
+    $("#prof-filter-q")?.addEventListener("input", () => renderProfilerMatrix());
+
+    [
+      "#prof-cmd", "#prof-model", "#prof-hardware", "#prof-tp",
+      "#prof-tp-refresh", "#prof-slice-group", "#prof-hw-npus",
+      "#prof-exec-mode", "#prof-gpu-devices", "#prof-docker-image",
+      "#prof-ssh-target", "#prof-ssh-port", "#prof-ssh-key", "#prof-ssh-password",
+      "#prof-ssh-repo", "#prof-ssh-docker", "#prof-ssh-sudo", "#prof-ssh-rsync",
+      "#prof-variant", "#prof-dp", "#prof-ep", "#prof-max-model-len",
+      "#prof-max-batched", "#prof-max-seqs", "#prof-gpu-util", "#prof-mtp",
+    ].forEach((sel) => {
+      const el = $(sel);
+      if (!el) return;
+      el.addEventListener("change", () => refreshProfilerCommandPreview());
+      if (el.tagName === "INPUT" && el.type !== "checkbox") {
+        el.addEventListener("input", () => refreshProfilerCommandPreview());
+      }
+    });
+
+    $("#prof-ssh-saved")?.addEventListener("change", (e) => {
+      const idx = parseInt(e.target.value, 10);
+      const t = profState.sshTargets[idx];
+      if (!t) return;
+      $("#prof-ssh-target").value = t.ssh_target || "";
+      $("#prof-ssh-port").value = t.ssh_port || 22;
+      if ($("#prof-ssh-key")) $("#prof-ssh-key").value = t.ssh_key || "";
+      if (t.remote_repo) $("#prof-ssh-repo").value = t.remote_repo;
+      $("#prof-ssh-docker").value = t.remote_runtime || (t.remote_docker === false ? "python" : "docker");
+      $("#prof-ssh-sudo").checked = t.remote_sudo === true;
+      $("#prof-docker-image").value = t.docker_image || "vllm/vllm-openai:v0.31.0";
+      $("#prof-gpu-devices").value = t.gpu_devices || "0";
+      refreshProfilerCommandPreview();
+    });
+
+    $("#btn-prof-ssh-probe")?.addEventListener("click", async () => {
+      const statusEl = $("#prof-ssh-probe-status");
+      statusEl.textContent = "正在连接并探测远程 GPU...";
+      try {
+        const res = await api("/api/profiler/ssh-probe", {
+          method: "POST",
+          body: JSON.stringify({
+            ssh_target: $("#prof-ssh-target").value,
+            ssh_port: parseInt($("#prof-ssh-port").value, 10) || 22,
+            ssh_key: $("#prof-ssh-key")?.value || "",
+            ssh_password: $("#prof-ssh-password")?.value || "",
+            remote_repo: $("#prof-ssh-repo").value,
+          }),
+        });
+        if (!res.ok) {
+          statusEl.style.color = "var(--err)";
+          statusEl.textContent = res.error || "连接失败";
+        } else {
+          statusEl.style.color = "var(--ok)";
+          const gpuTxt = res.gpus && res.gpus.length ? `检测到 ${res.gpus.length} 张 GPU（${res.gpus[0]}）` : "未检测到 GPU";
+          const repoTxt = res.repo_exists === false ? " · ⚠ 远程目录不存在" : (res.repo_exists === true ? " · 仓库目录存在" : "");
+          statusEl.textContent = `连接成功：${gpuTxt}${res.docker_version ? ` · ${res.docker_version}` : ""}${repoTxt}`;
+        }
+      } catch (err) {
+        statusEl.style.color = "var(--err)";
+        statusEl.textContent = err.message;
+      }
+    });
+
+    $("#btn-prof-ssh-save")?.addEventListener("click", async () => {
+      const host = ($("#prof-ssh-target").value || "").trim();
+      if (!host) {
+        alert("请先填写 SSH 目标（例如 user@10.0.0.8）");
+        return;
+      }
+      const label = prompt("请输入该远程 GPU 节点的显示名称：", host);
+      if (!label) return;
+      const entry = {
+        label: label.trim(),
+        ssh_target: host,
+        ssh_port: parseInt($("#prof-ssh-port").value, 10) || 22,
+        ssh_key: ($("#prof-ssh-key")?.value || "").trim(),
+        remote_repo: ($("#prof-ssh-repo").value || "").trim(),
+        remote_runtime: $("#prof-ssh-docker").value,
+        remote_sudo: $("#prof-ssh-sudo").checked,
+        docker_image: ($("#prof-docker-image").value || "").trim() || "vllm/vllm-openai:v0.31.0",
+        gpu_devices: ($("#prof-gpu-devices").value || "").trim() || "0",
+        source: "saved",
+      };
+      const next = [...profState.sshTargets.filter((x) => x.source !== "ssh_config" && x.ssh_target !== host), entry];
+      await api("/api/profiler/ssh-targets", { method: "POST", body: JSON.stringify({ targets: next }) });
+      await refreshSshTargets();
+      alert("已保存远程 SSH 节点配置（不包含密码/Token）");
+    });
+
+    $("#btn-prof-copy-cmd")?.addEventListener("click", async () => {
+      const txt = $("#prof-cmd-preview").textContent || "";
+      if (!txt) return;
+      await navigator.clipboard.writeText(txt);
+      alert("采集命令已复制到剪贴板");
+    });
+
+    $("#btn-prof-submit")?.addEventListener("click", async () => {
+      const spec = collectProfilerSpec();
+      try {
+        const res = await api("/api/profiler/jobs", { method: "POST", body: JSON.stringify(spec) });
+        await refreshProfilerJobs({ afterMutation: true });
+        if (res.record) selectProfilerJob(res.record);
+      } catch (err) {
+        alert(`启动采集失败：${err.message}`);
+      }
+    });
+
+    $("#btn-prof-import")?.addEventListener("click", () => $("#file-prof-import").click());
+    $("#file-prof-import")?.addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      try {
+        const buf = await file.arrayBuffer();
+        const resp = await fetch(`/api/profiler/import?filename=${encodeURIComponent(file.name)}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/octet-stream" },
+          body: buf,
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.detail || "导入失败");
+        alert(`导入成功：共解压 ${data.extracted_count} 个文件（硬件：${(data.top_dirs || []).join(", ")}）`);
+        await refreshProfilerInventory();
+        const hws = await api("/api/hardware");
+        state.catalog.hardware = hws;
+        renderCluster();
+      } catch (err) {
+        alert(`导入性能包失败：${err.message}`);
+      } finally {
+        e.target.value = "";
+      }
+    });
   }
 
   boot().catch((err) => {
     console.error("WebUI boot failed:", err);
-    alert(`WebUI failed to initialize: ${err.message}`);
+    alert(`WebUI 初始化失败：${err.message}`);
   });
 })();
