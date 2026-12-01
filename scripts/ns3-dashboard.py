@@ -1920,9 +1920,9 @@ DASHBOARD_HTML = r'''<!doctype html>
 <article class="panel"><div class="panel-head"><h3>按链路类型平均带宽利用率</h3><span class="badge">%</span></div><div class="chart" id="groupBwUtil"></div></article>
 <article class="panel"><div class="panel-head"><h3>按链路类型活跃流占用</h3><span class="badge">%</span></div><div class="chart" id="groupUtil"></div></article>
 <article class="panel"><div class="panel-head"><h3>按链路类型流量占比</h3><span class="badge">GB</span></div><div class="chart" id="trafficSplit"></div></article>
-<article class="panel wide"><div class="panel-head"><h3>端口 × 时间利用率</h3><label>显示粒度 <select id="portHeatMode"><option value="port" selected>逐端口明细（按类型分组）</option><option value="type">按端口类型汇总</option></select></label></div><details class="row-picker" id="portRowsBox"><summary>显示的端口（<span id="portRowsCount">—</span>）</summary><div class="row-picker-body"><div class="row-picker-actions"><button type="button" id="portRowsAll">全选</button><button type="button" id="portRowsNone">清空</button></div><div class="row-picker-list" id="portRowsList"></div></div></details><div class="chart tall" id="portHeat"></div></article>
+<article class="panel wide"><div class="panel-head"><h3>端口 × 时间利用率</h3><label>显示粒度 <select id="portHeatMode"><option value="port" selected>逐端口明细（按链路类型分组）</option><option value="type">按链路类型汇总</option></select></label></div><details class="row-picker" id="portRowsBox"><summary>显示的端口（<span id="portRowsCount">—</span>）</summary><div class="row-picker-body"><div class="row-picker-actions"><button type="button" id="portRowsAll">全选</button><button type="button" id="portRowsNone">清空</button></div><div class="row-picker-list" id="portRowsList"></div></div></details><div class="chart tall" id="portHeat"></div></article>
 </div></section>
-<section class="section" id="ports" hidden><div class="section-head"><div class="section-title"><span class="section-num">02</span><h2>端口与 QP</h2></div><div class="section-tools"><label>端口显示 <select id="portAggMode"><option value="port" selected>逐端口明细（按类型分组）</option><option value="type">按端口类型汇总</option></select></label><label id="portAggStatLabel" hidden>汇总口径 <select id="portAggStat"><option value="sum">类型合计</option><option value="avg">单口均值</option></select></label></div></div><div class="grid">
+<section class="section" id="ports" hidden><div class="section-head"><div class="section-title"><span class="section-num">02</span><h2>端口与 QP</h2></div><div class="section-tools"><label>端口显示 <select id="portAggMode"><option value="port" selected>逐端口明细（按链路类型分组）</option><option value="type">按链路类型汇总</option></select></label><label id="portAggStatLabel" hidden>汇总口径 <select id="portAggStat"><option value="sum">类型合计</option><option value="avg">单口均值</option></select></label></div></div><div class="grid">
 <article class="panel"><div class="panel-head"><h3>端口吞吐</h3><span class="badge" id="portRateBadge">Gbps · 逐端口</span></div><div class="chart" id="portRate"></div></article>
 <article class="panel"><div class="panel-head"><h3>端口利用率</h3><span class="badge">%</span></div><div class="chart" id="portUtil"></div></article>
 <article class="panel"><div class="panel-head"><h3>分组累计字节</h3><span class="badge">GB</span></div><div class="chart" id="groupCum"></div></article>
@@ -2348,17 +2348,9 @@ function portBucketColor(lc,srcSw,dstSw,dstRole){
  return srcSw?PAL[4]:linkClassColor(lc);
 }
 function portBucket(p){
- const srcSw=isSwitchId(p.node),dstSw=isSwitchId(p.peer);
  const lc=p.link_class||(p.group!=='transit'?p.group:'unknown');
- const lcShort=linkClassShort(lc),lcOrd=linkClassOrder(lc);
- const srcRole=srcSw?(switchInfo(p.node)?.role||'Switch'):'GPU';
- const dstRole=dstSw?(switchInfo(p.peer)?.role||'Switch'):'GPU';
- let key,label,dirOrd;
- if(!srcSw&&!dstSw){key=`gpu-gpu:${lc}`;label=`GPU ↔ GPU [${lcShort}]`;dirOrd=0;}
- else if(!srcSw&&dstSw){key=`gpu-sw:${dstRole}:${lc}`;label=`GPU → SW(${dstRole}) [${lcShort}]`;dirOrd=1;}
- else if(srcSw&&!dstSw){key=`sw-gpu:${srcRole}:${lc}`;label=`SW(${srcRole}) → GPU [${lcShort}]`;dirOrd=2;}
- else{key=`sw-sw:${srcRole}:${dstRole}:${lc}`;label=`SW(${srcRole}) → SW(${dstRole}) [${lcShort}]`;dirOrd=3;}
- return{key,label,lc,lcOrd,dirOrd,srcRole,dstRole,color:portBucketColor(lc,srcSw,dstSw,dstRole)};
+ const lcOrd=linkClassOrder(lc);
+ return{key:lc,label:groupName(lc),lc,lcOrd,dirOrd:0,color:linkClassColor(lc)};
 }
 function comparePorts(a,b){
  const ba=portBucket(a),bb=portBucket(b);
@@ -2387,7 +2379,7 @@ function aggregatePortBuckets(ports){
 function portRate(r){return r[3]>0?r[state.direction==='tx'?1:2]*8/r[3]:null;}
 function cellBusy(r){const dir=state.direction==='tx'?6:7;return r&&r[8]>0&&r[dir]!==null&&r[dir]!==undefined?r[dir]/r[8]*100:null;}
 function portBusy(p){const dir=state.direction==='tx'?6:7;let busy=0,total=0;for(const r of p.points){if(!inBin(r[0]))continue;if(r[dir]==null)return null;total+=r[8]||0;busy+=r[dir];}return total>0?busy/total*100:null;}
-function groupName(g){return g==='nvlink'?'NVLink（节点内直连）':g==='supernode'?'Supernode（超节点交换）':g==='rdma'?'RDMA（跨超节点网络）':g==='interconnect'?'Interconnect':g==='direct'?'GPU 直连':g==='fabric'?'交换网络（GPU↔交换机）':g==='transit'?'交换网络（交换机侧）':'未分类';}
+function groupName(g){return g==='nvlink'?'NVLink':g==='supernode'?'Supernode（超节点）':g==='rdma'?'RDMA':g==='interconnect'?'Interconnect':g==='direct'?'GPU 直连':g==='fabric'?'交换网络':g==='transit'?'交换网络':'未分类';}
 function showKpis(groups,ports){const fh=mergeHist(groups,'fct'),count=sum(groups,g=>g.count);const items=[['模拟端点 / 交换机',`${C.manifest.npu_endpoints??'—'} / ${(C.manifest.switches||[]).length}`,''],['物理端口',ports.length,''],['完成流',num(count,0),''],['端口 '+state.direction.toUpperCase(),num(sum(ports,portValue)/1e9),'GB'],['FCT P95 ≈',num(quantileHist(fh,.95)/1e3),'μs'],['包事件',num(D.trace.processed||0,0),D.trace.status==='partial'?'仅已处理部分':'']];$('kpis').innerHTML=items.map(([l,v,u])=>`<div class="kpi"><div class="label">${esc(l)}</div><div class="value">${esc(v)}</div>${u?`<div class="unit">${esc(u)}</div>`:''}</div>`).join('');}
 function renderLinkClassSummary(ports,flowGroups){
  const dirIdx=state.direction==='tx'?1:2;
