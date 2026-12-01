@@ -629,6 +629,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = p.add_subparsers(dest="cmd", required=True)
 
+    from profiler.core.v41_operators import add_parser as add_v41_parser
+    add_v41_parser(sub)
+
     p_execution = sub.add_parser('import-execution',
         help='Import observed serving graph settings from a benchmark; no GPU.')
     p_execution.add_argument('model', help='HF model ID with a local config and existing bundle.')
@@ -678,7 +681,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_slice.add_argument(
         "--group",
-        choices=["dense", "per_sequence", "attention", "linear_attention",
+        choices=["dense", "per_sequence", "attention", "linear_attention", "linear_attention_spec",
                  "moe", "mtp"],
         required=True,
         help="Which profile category to refresh; mtp requires --profile-mtp.",
@@ -730,6 +733,11 @@ def main(argv: list[str] | None = None) -> int:
     ns = parser.parse_args(argv)
 
     log.configure(_resolve_log_level(ns))
+
+    if ns.cmd == 'v41-operators':
+        from profiler.core.v41_operators import run
+        path, model = _resolve_model(ns.model, MODEL_CONFIG_DIR)
+        return run(ns, read_model_config(path), model)
 
     if ns.cmd == 'import-execution':
         from profiler.core.execution_metadata import import_execution
@@ -842,6 +850,12 @@ def main(argv: list[str] | None = None) -> int:
             plans[tp], _ = complete_plan(planned, limits, root / f"tp{tp}" / "attention.csv",
                 architecture, completed, existing_csv=None if planned.force else root / f"tp{tp}" / "skew.csv")
         print(json.dumps(plans, indent=2))
+        return 0
+
+    if model_type == "deepseek_v41" and ns.cmd in ("profile", "slice"):
+        from profiler.core.v41_profile import run
+        run(profile_args, arch_path, ns.out_root, group=getattr(ns, "group", None),
+            tp=getattr(ns, "tp_refresh", None))
         return 0
 
     from profiler.core.runner import run_coverage, run_full, run_slice

@@ -18,6 +18,115 @@ campaign with its own overrides, not a CLI-default wrapper.
 > See **[Adding new hardware](./adding-hardware)**. This page covers
 > the day-to-day "I have a config, I want to profile it" flow.
 
+## DeepSeek-V4.1 Flash operators on one H100
+
+Run these commands from the repository root in a vLLM environment with the native
+V4.1 CUDA model, FlashMLA and MXFP4 Marlin kernels. The implementation uses the
+V4.1 interfaces in vLLM commit `db9527a46873454610df6dbedf79a36d6bf1a7f6`.
+The standard profiler selects representative acquisition for this model.
+
+```bash
+model=deepseek-ai/DeepSeek-V4.1-Flash-1017
+CUDA_VISIBLE_DEVICES=0 python -m profiler profile "$model" --hardware H100 --tp 1
+```
+
+This sweeps TP1/DP1/EP1 with eager text-only inference. The 40 backbone
+layers map to nine original layer roles. For each role the profiler loads
+only that layer and its required producers, at most four layers at once.
+The source architecture determines this depth. The actual device allocator
+peaks for each stack are recorded in `meta.yaml`. Engram needs the model's
+tokenizer (cache it locally for offline runs) and about 94.4 GiB of pinned
+host memory for one table, in addition to process and staging memory.
+
+The command writes `tp1/dense.csv`, `tp1/per_sequence.csv`,
+`tp1/attention.csv`, and `tp1/moe_components/` under
+`profiler/perf/H100/deepseek-ai/DeepSeek-V4.1-Flash-1017/fp8/`.
+Layer-local rows carry their representative index. The trace generator
+maps each original layer to its row and distinguishes both shifted mHC
+calls within a layer. Attention covers prefill, one-token decode and mixed
+batches with real KV prefixes. The native MoE table supplies gate/routing,
+routed expert and wrapper costs including shared-expert work.
+
+For a short grid on a separate output root, run:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 python -m profiler profile "$model" --hardware H100 --tp 1 \
+  --max-model-len 512 --max-num-seqs 4 --max-num-batched-tokens 32 \
+  --attention-max-kv 64 --out-root /tmp/v41-smoke
+```
+
+Refresh any of the four groups using the usual slice command:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 python -m profiler slice "$model" --hardware H100 \
+  --tp-refresh 1 --group attention
+```
+
+Repeat an interrupted command with the same settings to reuse completed
+points. `--force` remeasures the selected groups. A fresh partial bundle
+can be inspected, and becomes usable by serving after all four groups
+complete. When the destination holds a synthetic reference, slices accumulate
+under the adjacent hidden acquisition directory until the complete measured
+bundle can replace it. That directory also retains the original synthetic
+bundle, including its other TP degrees. Refreshing a complete measured bundle
+replaces only the selected group.
+
+The compact stacks default to an 8192-token maximum context, extended for
+larger explicit attention grids within the model context, and a 1 GiB KV
+pool. `--max-model-len` overrides the context. `--gpu-memory-utilization`
+selects the ordinary vLLM memory policy for layer acquisition; the isolated
+MoE component sweep retains its 1 GiB pool. These limits describe operator
+profiling. Full-model serving has a separate weight and KV capacity calculation.
+Heterogeneous-decode skew calibration, speculative execution and multi-rank
+timing tables are outside this acquisition path.
+
+### Individual operator diagnostics
+
+The diagnostic plan runs on CPU.
+
+```bash
+model=deepseek-ai/DeepSeek-V4.1-Flash-1017
+python -m profiler v41-operators "$model" --plan
+CUDA_VISIBLE_DEVICES=0 python -m profiler v41-operators "$model" \
+  --layer 24 --history 1024 --tokens 128 --out /tmp/v41
+CUDA_VISIBLE_DEVICES=0 python -m profiler v41-operators "$model" \
+  --part experts --tp 4 --ep 8 --ep-rank 3 --tokens 128 --out /tmp/v41
+```
+
+The layer command runs a native TP1 eager decoder with dummy weights and real
+scheduled text requests. For layer 24 it instantiates original layers 0, 20 and
+24. Layer 0 supplies the initial mHC boundary, and layer 20 supplies compressed
+KV, index keys and the candidate buffer. Omitting `--layer` sweeps nine
+representative roles in separate processes. Each process measures a prefill
+chunk and the subsequent one-token decode. `--history` builds the prefix before
+capture. Increasing `--tokens` or `--history` exercises longer indexer paths.
+`--kv-cache-mib` controls the native page pool.
+
+Engram layers 1 and 14 need the original tokenizer and roughly 94.4 GiB of
+pinned host memory per instantiated table. Use `--tokenizer /path/to/tokenizer`
+for an offline copy. A layer-14 run retains its original hash seeds and bucket
+offsets while allocating only its own table.
+
+The expert command allocates the current rank's routed weights before native
+kernel conversion. EP equals TP times DP, so TP4/EP8 implies DP2. Rank 3 owns
+global IDs 144 through 191. All six choices per token remain global. By default
+the balanced synthetic routing point uses the rank's proportional assignment
+count. Use `--active-experts` and `--local-assignments` for specific loads, or
+`--sequence-parallel` for that target's SP configuration. Tokens here are
+post-dispatch rows. Timings cover local routed expert computation. Gate, shared
+experts and inter-rank communication are outside that boundary.
+
+Each completed point writes a JSON file in `--out`. Layer records contain
+individual operator calls and CUDA kernel intervals for the target layer and
+for shared stack work (`layer: null`). The shared timings describe the listed
+compact stack, including its instantiated Engram tables. Kernel entries detail
+the work inside call entries and can overlap across streams. Expert records
+include repetitions, kernel counts and the observed backend. The memory record
+contains PyTorch allocator peaks in bytes; the device-wide used value is an
+instantaneous observation and can include other processes. Planned packed
+weight and scale bytes describe checkpoint storage before conversion. These
+raw measurements are separate from the simulator's published performance tables.
+
 ## Reduced model configurations
 
 The profiler reduces decoder depth separately for each category. When a model

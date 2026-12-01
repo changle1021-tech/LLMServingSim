@@ -1,0 +1,35 @@
+{
+  "num_nodes": 1,
+  "link_bw": 900,
+  "link_latency": 250,
+  "nodes": [
+    {
+      "num_instances": 1,
+      "cpu_mem": {
+        "mem_size": 512,
+        "mem_bw": 256,
+        "mem_latency": 0,
+        "pim_config": "DDR4_8GB_3200_pim"
+      },
+      "instances": [
+        {
+          "model_name": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "hardware": "H100",
+          "npu_mem": {
+            "mem_size": 80,
+            "mem_bw": 3350,
+            "mem_latency": 0
+          },
+          "tp_size": 8,
+          "pp_size": 1,
+          "ep_size": 8,
+          "num_npus": 8,
+          "pd_type": null,
+          "cudagraph": {
+            "mode": "NONE"
+          }
+        }
+      ]
+    }
+  ]
+}

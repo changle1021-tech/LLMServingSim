@@ -49,6 +49,7 @@ class Shot:
     # read off the shapes -- a prefill chunk and a decode submitting the same
     # number of query tokens look identical.
     n_prefill: int = 0
+    speculative_verification: bool = False
 
     # Serialization roundtrip: these helpers keep cross-process
     # transport simple. collective_rpc serializes args as pickle, so
@@ -62,6 +63,7 @@ class Shot:
             requests=[tuple(r) for r in raw.get("requests", [])],
             decode_q_len=int(raw.get("decode_q_len") or 1),
             n_prefill=int(raw.get("n_prefill") or 0),
+            speculative_verification=bool(raw.get('speculative_verification', False)),
         )
 
     # -----------------------------------------------------------------
@@ -156,6 +158,8 @@ class Shot:
         prefill_tokens: int,
         n_decode: int,
         decode_history: int | None = None,
+        decode_q_len: int = 1,
+        speculative_verification: bool = False,
     ) -> "Shot":
         """Mixed prefill+decode batch for a linear-attention (mamba / GDN) sweep.
 
@@ -192,12 +196,13 @@ class Shot:
         if prefill_tokens > 0:
             reqs.append((prefill_tokens, 0))
         if n_decode > 0:
-            reqs.extend([(1, history)] * n_decode)
+            reqs.extend([(decode_q_len, history)] * n_decode)
         if not reqs:
             raise ValueError(
                 "linear_attention Shot needs prefill_tokens or n_decode"
             )
-        return cls(requests=reqs, n_prefill=int(prefill_tokens > 0))
+        return cls(requests=reqs, n_prefill=int(prefill_tokens > 0),
+                   decode_q_len=decode_q_len, speculative_verification=speculative_verification)
 
 
 
@@ -261,6 +266,10 @@ def validate_shot_limits(shot: Shot, config):
     if max(q + h for q, h in shot.requests) + 1 > model.max_model_len:
         raise ValueError(f'Profiling shot needs history + query + one output within '
                          f'max_model_len={model.max_model_len}')
+    if shot.speculative_verification:
+        speculative = config.speculative_config
+        if speculative is None or speculative.num_speculative_tokens < shot.decode_q_len - 1:
+            raise ValueError('Verification shots require an engine with enough speculative slots')
 
 
 def assemble_scheduler_output(shot: Shot, model_runner):
@@ -303,6 +312,11 @@ def assemble_scheduler_output(shot: Shot, model_runner):
     for idx, (new_tokens, history) in enumerate(shot.requests):
         req_id = f"r{idx}"
         total_len = new_tokens + history
+        verification = shot.speculative_verification and idx >= shot.n_prefill
+        if verification:
+            # Draft IDs are supplied through SchedulerOutput, not counted as
+            # prompt tokens; the runner must select its verification kernels.
+            total_len = history + 1
 
         scheduled.append(
             NewRequestData(
@@ -345,4 +359,8 @@ def assemble_scheduler_output(shot: Shot, model_runner):
     scheduler_output.num_scheduled_tokens = num_scheduled_tokens
     scheduler_output.total_num_scheduled_tokens = total_num_scheduled_tokens
     scheduler_output.num_common_prefix_blocks = [0] * num_kv_groups
+    if shot.speculative_verification:
+        scheduler_output.scheduled_spec_decode_tokens = {
+            req_id: [1] * (shot.decode_q_len - 1)
+            for idx, req_id in enumerate(req_ids) if idx >= shot.n_prefill}
     return scheduler_output, set(req_ids)

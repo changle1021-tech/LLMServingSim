@@ -213,6 +213,21 @@ SCENARIOS=(
     # --- a second hardware profile ---
     "rtx4090_single|--cluster-config $C/rtx4090_single_instance.json --dataset $SG_L --num-reqs 20"
     "rtx4090_multi|--cluster-config $C/rtx4090_multi_instance.json --dataset $SG_L --num-reqs 20"
+
+    # --- DeepSeek-V4.1-Flash & GLM-5.3-Flash (synthetic H100 roofline bundles) ---
+    "v41_dp16_cpu_pool|--cluster-config $C/h100_deepseek_v41_dp16_ep16.json --enable-prefix-caching --enable-prefix-sharing --prefix-storage CPU --dataset workloads/deepseek-v41-flash-prefix-cache-smoke.jsonl --num-reqs 1"
+    "v41_pd_pp2|--cluster-config $C/h100_deepseek_v41_pd_16p16d_tp8pp2ep8.json --dataset $TRACE --num-reqs 2"
+    "v41_cxl|--cluster-config $C/h100_deepseek_v41_cxl.json --enable-prefix-caching --enable-prefix-sharing --prefix-storage CXL --dataset workloads/deepseek-v41-flash-prefix-cache-smoke.jsonl --num-reqs 1"
+    "v41_pim|--cluster-config $C/h100_deepseek_v41_pim.json --enable-attn-offloading --dataset $TRACE --num-reqs 2"
+    "v41_pim_sub_batch|--cluster-config $C/h100_deepseek_v41_pim.json --enable-attn-offloading --enable-sub-batch-interleaving --dataset $TRACE --num-reqs 2"
+    "v41_spec|--cluster-config $C/h100_deepseek_v41_cxl.json --num-speculative-tokens 3 --spec-acceptance-rate 0.5 --dataset workloads/deepseek-v41-flash-prefix-cache-smoke.jsonl --num-reqs 1"
+    "glm53_tp8|--cluster-config $C/h100_glm5_3_flash_tp8_ep8.json --dataset $TRACE --num-reqs 2"
+    "glm53_pp2|--cluster-config $C/h100_glm5_3_flash_tp4_pp2_ep4.json --dataset $TRACE --num-reqs 2"
+    "glm53_cxl|--cluster-config $C/h100_glm5_3_flash_cxl.json --enable-prefix-caching --enable-prefix-sharing --prefix-storage CXL --dataset workloads/deepseek-v41-flash-prefix-cache-smoke.jsonl --num-reqs 1"
+    "glm53_pim|--cluster-config $C/h100_glm5_3_flash_pim.json --enable-attn-offloading --dataset $TRACE --num-reqs 2"
+    "glm53_pd|--cluster-config $C/h100_glm5_3_flash_pd_tp8_ep8.json --dataset $TRACE --num-reqs 2"
+    "glm53_spec|--cluster-config $C/h100_glm5_3_flash_tp8_ep8.json --num-speculative-tokens 3 --spec-acceptance-rate 0.5 --dataset $TRACE --num-reqs 2"
+    "glm53_dp8_cpu_pool|--cluster-config $C/h100_glm5_3_flash_dp8_ep8.json --enable-prefix-caching --enable-prefix-sharing --prefix-storage CPU --dataset $TRACE --num-reqs 2"
 )
 
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then

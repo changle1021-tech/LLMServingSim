@@ -437,9 +437,7 @@ def run_components(arch_path, args, tps, variant_root, *, kv_cache_memory_bytes=
     Ordinary acquisition engines and their recorded settings are independent.
     """
     from . import logger as log
-    from .engine import spin_up, spin_down, probe_limits
-    from .sampling import resolve_sampling
-    from .bundle_metadata import read_bundle
+    from .engine import spin_up, spin_down
     from .callable_profile import profile_for
 
     if type(kv_cache_memory_bytes) is not int or kv_cache_memory_bytes < 1:
@@ -470,65 +468,75 @@ def run_components(arch_path, args, tps, variant_root, *, kv_cache_memory_bytes=
     llm, _, temporary = spin_up(engine_args, 1, ('mlp',), native_profile=profile_for(arch),
                                 engine_overrides={'kv_cache_memory_bytes': kv_cache_memory_bytes})
     try:
-        limits = probe_limits(llm, engine_args)
-        effective = llm.llm_engine.vllm_config
-        engine_effective = dict(
-            max_model_len=effective.model_config.max_model_len,
-            max_num_batched_tokens=effective.scheduler_config.max_num_batched_tokens,
-            max_num_seqs=effective.scheduler_config.max_num_seqs,
-            kv_cache_memory_bytes=effective.cache_config.kv_cache_memory_bytes,
-            block_size=effective.cache_config.block_size,
-            num_gpu_blocks=effective.cache_config.num_gpu_blocks)
-        for target in targets:
-            plan = resolve_sampling(args, limits, target.tp, dp=target.dp,
-                                    meta=read_bundle(variant_root))
-            physical_budget = physical_token_budget(plan, budget)
-            native = llm.collective_rpc('moe_component_initialize',
-                                        args=(asdict(target), physical_budget))[0]
-            contract = dict(native, model=args.model, hardware=args.hardware, variant=args.effective_variant,
-                engine_effective=engine_effective,
-                expert_sampling=dict(axes=['tokens', 'activated_experts', 'local_assignments'],
-                                     grid_factor=args.moe_grid_factor,
-                                     **token_sampling(target, plan, budget)),
-                sampling_graph=plan.metadata(),
-                protocol=dict(rounds=args.moe_rounds, iterations=args.measurement_iterations,
-                              representative='median_of_forward_medians', timing='cuda_kernel_sum'))
-            contract = json.loads(json.dumps(contract, default=str))
-            points = list(points_for(contract))
-            contract['point_plan_sha256'] = fingerprint(points)
-            parent = variant_root/f'tp{target.tp}'/'moe_components'
-            store = MeasurementStore(parent, contract, points)
-            try:
-                store.publish()
-                log.info("Native MoE TP=%d DP=%d EP=%d rank=%d: %d points, %d/%d rounds present",
-                         target.tp, target.dp, target.ep, target.rank, len(points),
-                         len(store.rows), len(points)*args.moe_rounds)
-                for index, point in enumerate(points):
-                    for repeat in range(args.moe_rounds):
-                        if (point_key(point), repeat) in store.rows:
-                            continue
-                        try:
-                            result = llm.collective_rpc('moe_component_measure',
-                                                       args=(point, args.measurement_iterations,
-                                                             str(store.folder/'failures')))[0]
-                        except Exception as exc:
-                            failure = dict(contract_id=store.identity, point=point, round=repeat,
-                                           epoch_s=time.time(), error=str(exc))
-                            with (store.folder/'failures.jsonl').open('a') as stream:
-                                stream.write(json.dumps(failure, allow_nan=False)+'\n')
-                                stream.flush()
-                                os.fsync(stream.fileno())
-                            store.publish()
-                            raise
-                        store.append(point, repeat, result)
-                    if index % max(1,len(points)//20) == 0 or index+1 == len(points):
-                        log.info("Native MoE rank=%d: %d/%d points", target.rank, index+1, len(points))
-                status = store.publish()
-                if not status['complete']:
-                    failed = status.get('conditioning_summary', {}).get('failed_points', 0)
-                    raise RuntimeError(f"Native MoE acquisition not publishable: {failed} conditioning controls failed; see {variant_root/'meta.yaml'}")
-            finally:
-                store.close()
-                llm.collective_rpc('moe_component_release')
+        acquire_components(llm, args, targets, variant_root, budget)
     finally:
         spin_down(llm, temporary)
+
+
+def acquire_components(llm, args, targets, variant_root, budget):
+    """Measure and publish targets using the caller's already initialized engine."""
+    from . import logger as log
+    from .bundle_metadata import read_bundle
+    from .engine import probe_limits
+    from .sampling import resolve_sampling
+
+    limits = probe_limits(llm, args)
+    effective = llm.llm_engine.vllm_config
+    engine_effective = dict(
+        max_model_len=effective.model_config.max_model_len,
+        max_num_batched_tokens=effective.scheduler_config.max_num_batched_tokens,
+        max_num_seqs=effective.scheduler_config.max_num_seqs,
+        kv_cache_memory_bytes=effective.cache_config.kv_cache_memory_bytes,
+        block_size=effective.cache_config.block_size,
+        num_gpu_blocks=effective.cache_config.num_gpu_blocks)
+    for target in targets:
+        plan = resolve_sampling(args, limits, target.tp, dp=target.dp,
+                                meta=read_bundle(variant_root))
+        physical_budget = physical_token_budget(plan, budget)
+        native = llm.collective_rpc('moe_component_initialize',
+                                    args=(asdict(target), physical_budget))[0]
+        contract = dict(native, model=args.model, hardware=args.hardware, variant=args.effective_variant,
+            engine_effective=engine_effective,
+            expert_sampling=dict(axes=['tokens', 'activated_experts', 'local_assignments'],
+                                 grid_factor=args.moe_grid_factor,
+                                 **token_sampling(target, plan, budget)),
+            sampling_graph=plan.metadata(),
+            protocol=dict(rounds=args.moe_rounds, iterations=args.measurement_iterations,
+                          representative='median_of_forward_medians', timing='cuda_kernel_sum'))
+        contract = json.loads(json.dumps(contract, default=str))
+        points = list(points_for(contract))
+        contract['point_plan_sha256'] = fingerprint(points)
+        parent = variant_root/f'tp{target.tp}'/'moe_components'
+        store = MeasurementStore(parent, contract, points)
+        try:
+            store.publish()
+            log.info("Native MoE TP=%d DP=%d EP=%d rank=%d: %d points, %d/%d rounds present",
+                     target.tp, target.dp, target.ep, target.rank, len(points),
+                     len(store.rows), len(points)*args.moe_rounds)
+            for index, point in enumerate(points):
+                for repeat in range(args.moe_rounds):
+                    if (point_key(point), repeat) in store.rows:
+                        continue
+                    try:
+                        result = llm.collective_rpc('moe_component_measure',
+                                                   args=(point, args.measurement_iterations,
+                                                         str(store.folder/'failures')))[0]
+                    except Exception as exc:
+                        failure = dict(contract_id=store.identity, point=point, round=repeat,
+                                       epoch_s=time.time(), error=str(exc))
+                        with (store.folder/'failures.jsonl').open('a') as stream:
+                            stream.write(json.dumps(failure, allow_nan=False)+'\n')
+                            stream.flush()
+                            os.fsync(stream.fileno())
+                        store.publish()
+                        raise
+                    store.append(point, repeat, result)
+                if index % max(1,len(points)//20) == 0 or index+1 == len(points):
+                    log.info("Native MoE rank=%d: %d/%d points", target.rank, index+1, len(points))
+            status = store.publish()
+            if not status['complete']:
+                failed = status.get('conditioning_summary', {}).get('failed_points', 0)
+                raise RuntimeError(f"Native MoE acquisition not publishable: {failed} conditioning controls failed; see {variant_root/'meta.yaml'}")
+        finally:
+            store.close()
+            llm.collective_rpc('moe_component_release')

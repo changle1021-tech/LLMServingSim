@@ -28,6 +28,7 @@ CATEGORY_KEY_FIELDS = {
     'attention': ['layer', 'prefill_chunk', 'prefill_key', 'n_decode',
                   'kv_decode', 'decode_q_len'],
     'linear_attention': ['layer', 'prefill_tokens', 'n_decode'],
+    'linear_attention_spec': ['layer', 'prefill_tokens', 'n_decode', 'decode_q_len'],
     'moe': ['ep', 'tokens', 'activated_experts'],
     'mtp': ['layer', 'sequences'],
 }

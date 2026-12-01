@@ -63,6 +63,8 @@ SHARD_FIELDS: list[str] = [
     "vocab_size",
     "linear_num_key_heads",
     "linear_num_value_heads",
+    # GLM5Next KDA has one head count for all Q/K/V and recurrent state.
+    "linear_num_heads",
 ]
 
 
@@ -415,7 +417,9 @@ class Blocks(BaseModel):
 
     Keys under ``attn`` are the values the model config uses (e.g.
     ``linear_attention`` / ``full_attention`` from ``layer_types``), so the
-    resolver can look a layer up directly.
+    resolver can look a layer up directly. A source-derived ``attn_block``
+    may select a different execution sequence, such as an initial mHC block,
+    without changing the layer's attention kernel type.
     """
     model_config = ConfigDict(extra="forbid")
 
@@ -676,12 +680,14 @@ class Architecture(BaseModel):
 
         # Every referenced name must be a canonical name declared in the
         # catalog — catches typos before a profile/simulation run.
-        catalog_names = {n for _, n, _ in self.catalog.all_entries()}
+        catalog_names = {n for _, n, _ in self.catalog.all_entries()} | set(self.catalog.mtp)
         referenced: list[str] = []
         if self.blocks is not None:
             referenced += self.blocks.all_layers()
         if self.shared is not None:
             referenced += self.shared.all_layers()
+        if self.mtp is not None:
+            referenced += self.mtp.prologue + self.mtp.head
         unknown = [n for n in referenced if n not in catalog_names]
         if unknown:
             raise ValueError(
@@ -1176,6 +1182,9 @@ HOST_ENGINE_DEFAULTS: dict[str, Any] = {
     "enforce_eager": True,
     # Skip tokenizer init — our synthetic batches never tokenize.
     "skip_tokenizer_init": True,
+    # Synthetic batches contain only text token IDs. Disable every modality
+    # so native multimodal wrappers skip tokenizer-dependent processors.
+    "language_model_only": True,
     # Profiling must be deterministic; prefix caching is not.
     "enable_prefix_caching": False,
     # Silences a "generation_config not set" warning; harmless otherwise.
@@ -1202,3 +1211,21 @@ HOST_ENGINE_DEFAULTS: dict[str, Any] = {
     # one captures the per-block cost and keeps profiling cheap.
     "hf_overrides": {"num_hidden_layers": 1},
 }
+
+
+def variant_root(out_root: Path, args: ProfileArgs) -> Path:
+    """Build ``<out_root>/<hardware>/<model_path>/<variant>/``.
+
+    Model path preserves the HuggingFace ``org/model`` layout so the
+    simulator's loader (which already expects this shape) doesn't need
+    to change. Local paths are normalized to their directory name.
+    """
+    # If `args.model` is a local path (contains "/" and exists on disk),
+    # use its final component as the output subfolder; otherwise treat
+    # as HF id verbatim.
+    model_as_path = Path(args.model)
+    if model_as_path.exists() and model_as_path.is_dir():
+        model_subpath = model_as_path.name
+    else:
+        model_subpath = args.model
+    return out_root / args.hardware / model_subpath / args.effective_variant

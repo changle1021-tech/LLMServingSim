@@ -112,8 +112,17 @@ class LinearAttentionPoint:
     microseconds: float
 
 
+@dataclass(frozen=True)
+class LinearVerificationPoint:
+    layer: str
+    prefill_tokens: int
+    n_decode: int
+    decode_q_len: int
+    microseconds: float
+
+
 Point = (
-    DensePoint | ContextDensePoint | SequencePoint | MtpPoint | AttentionPoint | LinearAttentionPoint
+    DensePoint | ContextDensePoint | SequencePoint | MtpPoint | AttentionPoint | LinearAttentionPoint | LinearVerificationPoint
 )
 
 
@@ -850,6 +859,37 @@ class LinearAttentionCategory(Category):
         return _split_linear_attention_shot(shot)
 
 
+class LinearVerificationCategory(LinearAttentionCategory):
+    """Separate native multi-query verification from ordinary q=1 recurrence."""
+    name = 'linear_attention_spec'
+    sink_filename = 'linear_attention_spec.csv'
+    label = 'linear_attention_spec'
+
+    def compose_shots(self, arch, args, limits, tp):
+        for q in sorted({int(q) for q in args.attention_decode_q_lens if int(q) > 1}):
+            for ordinary in super().compose_shots(arch, args, limits, tp):
+                pre, n_dec = _split_linear_attention_shot(ordinary)
+                if not n_dec or pre + n_dec * q > limits.max_num_batched_tokens:
+                    continue
+                if Shot.LINEAR_ATTN_DECODE_HISTORY + q + 1 > limits.max_model_len:
+                    continue
+                blocks = (-(-pre // limits.block_size) if pre else 0) + n_dec * -(-(
+                    Shot.LINEAR_ATTN_DECODE_HISTORY + q) // limits.block_size)
+                if blocks * limits.block_size > limits.num_cache_tokens:
+                    continue
+                yield Shot.linear_attention(pre, n_dec, decode_q_len=q,
+                                            speculative_verification=True)
+
+    def extract_points(self, shot, timings, arch, tp):
+        pre, n_dec = _split_linear_attention_shot(shot)
+        for sample in timings:
+            yield LinearVerificationPoint(sample.layer, pre, n_dec,
+                                           shot.decode_q_len, sample.microseconds)
+
+    def shot_key(self, shot):
+        return (*_split_linear_attention_shot(shot), shot.decode_q_len)
+
+
 def _split_linear_attention_shot(shot: Shot) -> tuple[int, int]:
     """Recover ``(prefill_tokens, n_decode)`` from a shot's request list.
 
@@ -857,7 +897,7 @@ def _split_linear_attention_shot(shot: Shot) -> tuple[int, int]:
     even when the backend happens to execute its decode kernel for that shape.
     The fallback reads historical shots without role metadata.
     """
-    if shot.n_prefill:
+    if shot.n_prefill or shot.speculative_verification:
         return sum(n for n, _ in shot.requests[:shot.n_prefill]), len(shot.requests)-shot.n_prefill
     pre = 0
     n_dec = 0
@@ -889,6 +929,8 @@ def categories_for(arch: Architecture, tp: int) -> list[Category]:
         (LinearAttentionCategory(), arch.catalog.linear_attention),
         (MtpCategory(), arch.catalog.mtp),
     ]
+    if set(arch.model_types) & {'glm5_next', 'glm5_next_text'}:
+        registry.append((LinearVerificationCategory(), arch.catalog.linear_attention))
     for cat, entries in registry:
         if not entries:
             continue
@@ -904,5 +946,6 @@ CATEGORY_BY_NAME: dict[str, type[Category]] = {
     SequenceCategory.name: SequenceCategory,
     AttentionCategory.name: AttentionCategory,
     LinearAttentionCategory.name: LinearAttentionCategory,
+    LinearVerificationCategory.name: LinearVerificationCategory,
     MtpCategory.name: MtpCategory,
 }

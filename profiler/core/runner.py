@@ -30,7 +30,7 @@ from profiler.core.categories import (
     _entry_dict,
     categories_for,
 )
-from profiler.core.config import Architecture, ProfileArgs, declares_moe, load_architecture
+from profiler.core.config import Architecture, ProfileArgs, declares_moe, load_architecture, variant_root as _variant_root
 from profiler.core.engine import (
     probe_limits,
     resolve_attention_max_kv,
@@ -48,28 +48,6 @@ from profiler.core.writer import (
 )
 from profiler.core.callable_profile import profile_for, digest
 from profiler.core.context_tables import CategoryRecord
-
-
-# ---------------------------------------------------------------------------
-# Path helpers
-# ---------------------------------------------------------------------------
-
-def _variant_root(out_root: Path, args: ProfileArgs) -> Path:
-    """Build ``<out_root>/<hardware>/<model_path>/<variant>/``.
-
-    Model path preserves the HuggingFace ``org/model`` layout so the
-    simulator's loader (which already expects this shape) doesn't need
-    to change. Local paths are normalized to their directory name.
-    """
-    # If `args.model` is a local path (contains "/" and exists on disk),
-    # use its final component as the output subfolder; otherwise treat
-    # as HF id verbatim.
-    model_as_path = Path(args.model)
-    if model_as_path.exists() and model_as_path.is_dir():
-        model_subpath = model_as_path.name
-    else:
-        model_subpath = args.model
-    return out_root / args.hardware / model_subpath / args.effective_variant
 
 
 # ---------------------------------------------------------------------------

@@ -330,9 +330,21 @@ TP because only `tp1` is profiled for those three — see
 | `dual_node_multi_instance.json` | Two nodes, two instances each |
 | `dual_node_pim_instance.json` | Two nodes, each a copy of `single_node_pim_instance.json`, sharing one PIM memory backend |
 | `dual_node_moe_dp_ep_intra_inter_instance.json` | Two-node MoE DP+EP example with per-dimension intra/inter link settings |
+| `four_node_moe_tp2dp4ep8.json` | Four-node MoE TP=2 × DP=4 over EP=8 (8 GPUs). One 2-GPU TP instance per node. Analytical intra/inter links are 28.1/25 GiB/s with 6.6/10 µs latency. The ns-3 topology uses 3,600 Gbit/s GPU pairs and a 200 Gbit/s switch fabric. |
+| `four_node_moe_tp2dp4ep8_clos.json` | Four-node MoE TP=2 × DP=4 over EP=8 (8 GPUs) on an ns-3 4-Leaf × 2-Spine 200 Gbit/s RDMA Clos fabric with 3,600 Gbit/s intra-node NVLink and `max_subflows: 0` ECMP; pairs with standalone fault configs such as `configs/faults/clos_faults_example.json` via `--ns3-fault-config`. |
 | `single_node_hybrid_instance.json` | Qwen3.8-27B on one GPU — gated DeltaNet interleaved with full attention. The one modern family that fits a single 96 GB card (50 GiB in bf16) |
 | `single_node_hybrid_tp_instance.json` | Qwen3.8-27B at TP=2. The recurrent state is TP-sharded, so this is not just a narrower dense layer |
 | `single_node_hybrid_pp_instance.json` | Qwen3.8-27B at PP=2 |
 | `single_node_sparse_mla_instance.json` | DeepSeek-V3.2-Exp at PP=16 — MLA plus the DSA indexer, a stack whose first three layers are dense, and the only checkpoint with group-limited expert routing (`n_group 8`, `topk_group 4`) |
 | `single_node_sparse_mla_dp_ep_instance.json` | GLM-5, two PP=32 instances in one DP group over EP=2. Same catalog and vLLM path as DeepSeek-V3.2, but `n_group 1` — the unrestricted routing case spelled out |
 | `single_node_sparse_gqa_instance.json` | MiniMax-M3 at PP=16 — the other sparse shape: top-16 blocks of 128 over GQA, against DeepSeek's top-2048 tokens over MLA |
+| `h100_deepseek_v41_dp16_ep16.json` | DeepSeek-V4.1-Flash on 2×8 H100 nodes (TP=1, DP=16, EP=16) using the FlashMLA grouped KV page pool |
+| `h100_deepseek_v41_pd_16p16d_tp8pp2ep8.json` | DeepSeek-V4.1-Flash P/D disaggregation (16P + 16D, TP=8, PP=2, EP=8) on H100 |
+| `h100_deepseek_v41_cxl.json` | DeepSeek-V4.1-Flash on 8× H100 (TP=8, EP=8) with 4-device CXL memory expansion and `kv_evict_loc: cxl:0` |
+| `h100_deepseek_v41_pim.json` | DeepSeek-V4.1-Flash on 8× H100 (TP=8, EP=8) with PIM decode attention offloading (`DDR4_8GB_3200_pim`) |
+| `h100_glm5_3_flash_tp8_ep8.json` | GLM-5.3-Flash on 8× H100 (TP=8, EP=8) using the synthetic H100 roofline profile bundle |
+| `h100_glm5_3_flash_tp4_pp2_ep4.json` | GLM-5.3-Flash on 8× H100 (TP=4, PP=2, EP=4) with mHC PP handoff |
+| `h100_glm5_3_flash_cxl.json` | GLM-5.3-Flash on 8× H100 (TP=8, EP=8) with 4-device CXL memory pool and placement |
+| `h100_glm5_3_flash_pim.json` | GLM-5.3-Flash on 8× H100 (TP=8, EP=8) with PIM decode attention offloading (`DDR4_8GB_3200_pim`) |
+| `h100_glm5_3_flash_pd_tp8_ep8.json` | GLM-5.3-Flash P/D disaggregation (Prefill TP=8/EP=8 + Decode TP=8/EP=8) on 2×8 H100 nodes |
+| `h100_glm5_3_flash_dp8_ep8.json` | GLM-5.3-Flash on 8× H100 (TP=1, DP=8, EP=8) for multi-instance shared CPU/CXL prefix caching |

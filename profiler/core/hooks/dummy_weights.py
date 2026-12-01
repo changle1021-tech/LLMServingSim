@@ -5,6 +5,7 @@ Ordinary linears follow Mxfp4Config's native unquantized policy. No backend over
 """
 from __future__ import annotations
 import inspect
+from functools import wraps
 import copy
 import math
 import time
@@ -352,6 +353,7 @@ def install():
         return
     if marker is not None:
         raise ValueError("Another dummy preparation policy is already installed")
+    @wraps(original)
     def load_weights(self, model, model_config):
         return _prepare(original, self, model, model_config)
     load_weights._profiler_dummy_policy = POLICY

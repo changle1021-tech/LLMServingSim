@@ -125,11 +125,14 @@ def prepare_history(runner, shot):
         raise ValueError("Invalid query/history lengths for dummy preparation")
     if not 0 <= shot.n_prefill <= len(shot.requests):
         raise ValueError("Invalid prefill request count")
-    decodes = {f"r{i}": (q, h) for i, (q, h) in enumerate(shot.requests)
+    decodes = {f"r{i}": (1 if shot.speculative_verification else q, h)
+               for i, (q, h) in enumerate(shot.requests)
                if i >= shot.n_prefill and h > 0}
     rng = random.Random(HISTORY_SEED)
     requests = []
     for request, (queries, history) in zip(template.scheduled_new_reqs, shot.requests):
+        if shot.speculative_verification and request.req_id in decodes:
+            queries = 1
         tokens = [rng.randrange(vocab) for _ in range(history)] + [min(1, vocab - 1)] * queries
         requests.append(replace(request, prompt_token_ids=tokens,
                                 prefill_token_ids=tokens))

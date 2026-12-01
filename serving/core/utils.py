@@ -386,6 +386,21 @@ def get_architecture(model_name):
 
 
 @lru_cache(maxsize=None)
+def pipeline_layer_ranges(num_layers, pp_size):
+    """Decoder ranges using vLLM's remainder-before-last-stage partition."""
+    if pp_size < 1 or pp_size > num_layers:
+        raise ValueError(f'pp_size ({pp_size}) must be within the decoder depth ({num_layers})')
+    counts = [num_layers // pp_size] * pp_size
+    for i in range(2, num_layers % pp_size + 2):
+        counts[-i] += 1
+    ranges, start = [], 0
+    for count in counts:
+        ranges.append((start, start + count))
+        start += count
+    return tuple(ranges)
+
+
+@lru_cache(maxsize=None)
 def get_layer_stack(model_name):
     """One ``LayerSpec`` per decoder layer, from the checkpoint's own config.
 

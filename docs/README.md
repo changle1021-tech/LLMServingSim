@@ -20,6 +20,10 @@ docs/
 
 ## Contribution policy
 
+The [prefix-cache guide](docs/simulator/scheduling/prefix-caching.md#glm-53-recurrent-state-checkpoints)
+documents GLM-5.3's local KDA checkpoint lifecycle and logical memory scope;
+keep the model guide's supported combinations consistent with it.
+
 Follow the repository [commit policy](docs/contributor/pr-workflow.md#commit-hygiene)
 and [AGENTS.md](../AGENTS.md). Every commit includes updates to the root and
 affected directory READMEs, AGENTS.md, CHANGELOG.md, and relevant public docs.
@@ -68,6 +72,7 @@ Distinguish accepted arguments from applied behavior and explicit refusals.
 | Collective measurement, units and configuration precedence | [Adding hardware](docs/profiler/adding-hardware.md) and [cluster configuration](docs/reference/cluster-config.md) |
 | Recorded backend, per-engine KV capacity and serving graph observations | [Bench CLI](docs/reference/bench-cli.md) |
 | Flat benchmark inputs, workload generation and agentic simulation boundaries | [ShareGPT generator](docs/workloads/sharegpt-generators.md) and [agentic sessions](docs/workloads/agentic-sessions.md) |
+| DeepSeek-V4.1 Flash capacity checks and runtime KV contention | [Request lifecycle](docs/simulator/request-lifecycle.md#deepseek-v41-flash-kv-pool-capacity) |
 | Kimi/native DeepSeek duration replay versus ordinary serving | [Trace generation](docs/simulator/trace-generation.md) |
 | Logical bytes, native MoE payloads and unsupported traffic/capacity claims | [Trace format](docs/reference/trace-format.md) |
 | Per-instance completion barriers and PP lookahead in analytical and ns-3 backends | [Parallelism mechanics](docs/simulator/parallelism-mechanics.md#instance-completion-across-ranks) |
@@ -79,6 +84,9 @@ Qwen3-30B TP1/DP2/EP2 with refreshed vLLM 0.31.0 data. Acquiring another TP
 or adding a catalog does not extend those accuracy claims. Kimi's local
 duration replay and native DeepSeek's duration-only representation remain
 distinct from ordinary scheduler/capacity admission; the guides state the limits.
+GLM-5.3-Flash has source-derived text-only simulator support, but no acquired
+profile bundle, GPU coverage or measured accuracy claim; see the model-config
+and sparse-attention guides for its scope and unsupported modes.
 
 ## Installation
 

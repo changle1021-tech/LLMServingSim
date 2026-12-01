@@ -1,0 +1,24 @@
+profiler_version: 1.0.0
+synthetic: true
+note: Synthetic H100 roofline estimate for simulation/network testing; NOT Kineto-measured.
+gpu: NVIDIA H100 80GB HBM3 (synthetic)
+hardware: H100
+architecture: glm5_next
+architecture_sha256: 87eec1080ca4363f34d7cb63737fc24f3637adf217237a1fa94324d88d94f7d3
+model: zai-org/GLM-5.3-Flash
+variant: fp8
+tp_degrees:
+- 1
+- 2
+- 4
+- 8
+engine_resolved:
+  per_tp:
+    '1':
+      block_size: 16
+    '2':
+      block_size: 16
+    '4':
+      block_size: 16
+    '8':
+      block_size: 16

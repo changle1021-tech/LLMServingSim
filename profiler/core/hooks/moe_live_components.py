@@ -153,13 +153,13 @@ class LiveComponentMeasurement:
                      capability=list(torch.cuda.get_device_capability(self.device))),
             excluded=['collectives','cpu_time','launch_gaps'])
 
-    def _gate(self, hidden, routed_hidden):
+    def _gate(self, hidden, routed_hidden, **routing_inputs):
         value = self.gate(hidden)
         logits = value[0] if isinstance(value,tuple) else value
         if self.expert.monolithic:
             return logits
         return self.runner.router.select_experts(hidden_states=routed_hidden,router_logits=logits,
-                                                 topk_indices_dtype=self.indices_dtype)
+                                                 topk_indices_dtype=self.indices_dtype, **routing_inputs)
 
     def _native_state(self):
         """Weights, configuration and callable bindings; caches may grow lazily."""
@@ -207,7 +207,17 @@ class LiveComponentMeasurement:
         hidden = torch.randn((n,self.gate_hidden_dim),device=self.device,dtype=self.cfg.in_dtype,generator=gen)
         routed_hidden = hidden if hidden.shape[1] == self.cfg.hidden_dim else torch.randn(
             (n,self.cfg.hidden_dim),device=self.device,dtype=self.cfg.in_dtype,generator=gen)
-        call = (lambda value:self._gate(value,routed_hidden)) if point['component']=='gate_routing' else self.parent
+        # V4.1's vision-aware router checks token IDs even for text-only requests.
+        # Supply ordinary vocabulary IDs on the same native gate and wrapper paths.
+        routing_inputs = {}
+        if getattr(self.gate, 'bias_vl', None) is not None:
+            routing_inputs['input_ids'] = 3 + torch.arange(n, device=self.device) % 1000
+        if point['component'] == 'gate_routing':
+            def call(value):
+                return self._gate(value, routed_hidden, **routing_inputs)
+        else:
+            def call(value):
+                return self.parent(value, **routing_inputs)
         with set_forward_context(None,self.model_runner.vllm_config,num_tokens=n):
             for _ in range(3):
                 result = call(hidden)
