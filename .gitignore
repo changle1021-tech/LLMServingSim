@@ -22,6 +22,7 @@ profiler/perf/**/.meta.lock
 outputs/*
 !outputs/example_*.csv
 astra-sim/inputs/runs/
+webui_runs/
 
 # AI agent cache files
 .claude/

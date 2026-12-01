@@ -1,0 +1,456 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LLMServingSim — 统一配置与仿真平台</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <strong>LLMServingSim</strong>
+      <span class="brand-sub">统一配置与仿真平台</span>
+    </div>
+
+    <div class="topbar-controls">
+      <label class="inline-field">
+        <span>配置模板</span>
+        <select id="template-select"></select>
+      </label>
+      <button id="btn-import-json" class="btn btn-secondary" title="导入本地 cluster JSON 或 RunSpec 文件">导入 JSON</button>
+      <input id="file-import" type="file" accept=".json" hidden />
+
+      <label class="inline-field">
+        <span>任务名称</span>
+        <input id="run-name" type="text" placeholder="my-sim-run" />
+      </label>
+
+      <label class="inline-field" title="允许同时运行的仿真任务上限">
+        <span>最大并发</span>
+        <input id="max-concurrent" type="number" min="1" max="64" value="8" class="input-xs" />
+      </label>
+
+      <span id="validation-pill" class="pill pill-muted">校验中...</span>
+
+      <button id="btn-save-run" class="btn btn-secondary" title="保存配置快照到 webui_runs/saved/">保存配置</button>
+      <button id="btn-export-sh" class="btn btn-secondary" title="下载可直接运行的 run.sh">导出 run.sh</button>
+      <button id="btn-run" class="btn btn-primary">启动仿真</button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <nav class="sidebar">
+      <button class="nav-item active" data-tab="cluster">集群与实例</button>
+      <button class="nav-item" data-tab="network">网络拓扑 (ns-3)</button>
+      <button class="nav-item" data-tab="faults">链路故障注入</button>
+      <button class="nav-item" data-tab="cli">运行参数 (CLI)</button>
+      <button class="nav-item" data-tab="workload">工作负载与监控</button>
+      <button class="nav-item" data-tab="preview">JSON 与命令预览</button>
+      <div class="nav-divider"></div>
+      <button class="nav-item" data-tab="runs">
+        运行记录与结果
+        <span id="running-badge" class="badge hidden">0</span>
+      </button>
+
+      <div class="sidebar-footer">
+        <div id="disk-usage">webui_runs 占用：—</div>
+        <button id="btn-load-saved" class="btn btn-ghost btn-sm">加载已保存配置</button>
+        <button id="btn-export-spec" class="btn btn-ghost btn-sm">下载完整 RunSpec</button>
+        <button id="btn-export-cluster" class="btn btn-ghost btn-sm">下载 cluster.json</button>
+      </div>
+    </nav>
+
+    <main class="content">
+      <!-- 校验结果横幅 -->
+      <section id="validation-banner" class="banner hidden"></section>
+
+      <!-- 标签页：集群与实例 -->
+      <section id="tab-cluster" class="tab-panel active">
+        <div class="panel-header">
+          <h2>集群与实例配置</h2>
+          <div class="actions">
+            <button id="btn-add-node" class="btn btn-secondary">+ 添加节点</button>
+            <button id="btn-copy-inst-all" class="btn btn-secondary" title="将节点 0 的实例 0 复制到所有节点">复制实例 0 到全部节点</button>
+          </div>
+        </div>
+
+        <div class="card grid-3">
+          <label class="field">
+            <span>节点数 (num_nodes)</span>
+            <input id="cluster-num-nodes" type="number" min="1" readonly />
+            <small>自动与下方节点列表数量保持同步</small>
+          </label>
+          <label class="field">
+            <span>层次链路带宽 link_bw (GB/s，逗号分隔)</span>
+            <input id="cluster-link-bw" type="text" placeholder="例如 900, 200" />
+            <small>analytical 后端使用的层次带宽（留空则使用硬件默认值）</small>
+          </label>
+          <label class="field">
+            <span>层次链路延迟 link_latency (ns，逗号分隔)</span>
+            <input id="cluster-link-lat" type="text" placeholder="例如 250, 500" />
+            <small>analytical 后端使用的层次延迟</small>
+          </label>
+        </div>
+
+        <div id="topology-summary" class="card topo-summary"></div>
+        <div id="nodes-container"></div>
+      </section>
+
+      <!-- 标签页：网络拓扑 (ns-3) -->
+      <section id="tab-network" class="tab-panel">
+        <div class="panel-header">
+          <h2>网络后端与 ns-3 拓扑</h2>
+        </div>
+
+        <div class="card grid-3">
+          <label class="field">
+            <span>网络后端 (--network-backend)</span>
+            <select id="network-backend">
+              <option value="ns3" selected>ns3（包级 RDMA 网络仿真，默认）</option>
+              <option value="analytical">analytical（解析模型，速度快）</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>拥塞控制算法 CC_MODE (ns3.config)</span>
+            <select id="ns3-cc-mode">
+              <option value="">默认 (1: DCQCN)</option>
+              <option value="1">1 — DCQCN</option>
+              <option value="3">3 — HPCC</option>
+              <option value="7">7 — TIMELY</option>
+              <option value="8">8 — DCTCP</option>
+              <option value="10">10 — HPCC-PINT</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>主机调度延迟 host_dispatch_latency_ns</span>
+            <input id="ns3-host-delay" type="number" min="0" placeholder="0" />
+            <small>开启异步调度 (--async-scheduling) 时建议保持为 0</small>
+          </label>
+        </div>
+
+        <div id="ns3-section">
+          <div class="card grid-4">
+            <label class="field">
+              <span>交换机 ID 列表 switches（逗号分隔）</span>
+              <input id="ns3-switches" type="text" placeholder="例如 16, 17, 18, 19, 20, 21" />
+            </label>
+            <label class="field">
+              <span>最大子流数 max_subflows</span>
+              <input id="ns3-max-subflows" type="number" min="0" placeholder="0" />
+            </label>
+            <label class="field">
+              <span>PXN 转发模式 pxn</span>
+              <select id="ns3-pxn">
+                <option value="">默认 (off)</option>
+                <option value="off">off</option>
+                <option value="sender">sender</option>
+                <option value="receiver">receiver</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>PXN 分块大小 pxn_chunk (bytes)</span>
+              <input id="ns3-pxn-chunk" type="number" min="1" placeholder="131072" />
+            </label>
+            <label class="field">
+              <span>包负载大小 packet_payload_size</span>
+              <input id="ns3-payload" type="number" min="64" max="65500" placeholder="1000" />
+            </label>
+            <label class="field">
+              <span>导出路由表 dump_routes</span>
+              <select id="ns3-dump-routes">
+                <option value="">默认 (false)</option>
+                <option value="true">true（开启）</option>
+                <option value="false">false（关闭）</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>PFC 缓冲系数 HEADROOM_FACTOR</span>
+              <input id="ns3-headroom" type="number" min="1" placeholder="默认" />
+            </label>
+            <label class="field">
+              <span>逐包追踪 ENABLE_TRACE (ns3.config)</span>
+              <select id="ns3-enable-trace">
+                <option value="">默认 (0: 关闭)</option>
+                <option value="1">1 — 开启（生成 mix.tr）</option>
+                <option value="0">0 — 关闭</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>生成网络分析 HTML 报告</span>
+              <select id="ns3-html-report">
+                <option value="true" selected>开启（默认：自动启用 --keep-inputs / 监控 / 路由）</option>
+                <option value="false">关闭</option>
+              </select>
+              <small>仿真结束后自动调用 <code>scripts/ns3-dashboard.py</code> 生成可交互 HTML 报告（如需逐包占用，请单独开启上方 ENABLE_TRACE）</small>
+            </label>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3>实时网络拓扑预览</h3>
+              <div class="topo-legend">
+                <span class="legend-item"><i class="lg-dot lg-nvlink"></i>NVLink</span>
+                <span class="legend-item"><i class="lg-dot lg-supernode"></i>Supernode</span>
+                <span class="legend-item"><i class="lg-dot lg-rdma"></i>RDMA</span>
+                <span class="legend-item"><i class="lg-dot lg-fault"></i>故障链路</span>
+                <span id="topo-graph-stats" class="muted"></span>
+              </div>
+            </div>
+            <div id="topo-graph-wrap" class="topo-graph-wrap"></div>
+            <small class="muted">悬停链路可查看带宽与延迟；点击任意链路可快速为其添加故障注入规则。</small>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3>物理链路表 (ns3.links)</h3>
+              <div class="actions">
+                <button id="btn-autogen-topo" class="btn btn-secondary btn-sm" title="按当前节点与卡数自动生成节点内 NVLink + 跨节点 RDMA 拓扑">一键生成 NVLink+RDMA 拓扑</button>
+                <button id="btn-add-link" class="btn btn-secondary btn-sm">+ 添加链路</button>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>源节点 (src)</th>
+                    <th>目的节点 (dst)</th>
+                    <th>带宽 (bandwidth_gbps)</th>
+                    <th>延迟 (latency_ns)</th>
+                    <th>链路类型 (link_class)</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody id="ns3-links-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 标签页：链路故障注入 -->
+      <section id="tab-faults" class="tab-panel">
+        <div class="panel-header">
+          <h2>ns-3 链路故障注入</h2>
+          <button id="btn-add-fault-rule" class="btn btn-secondary">+ 添加故障规则</button>
+        </div>
+
+        <div id="fault-workspace" class="fault-workspace">
+          <div class="card fault-topo-pane">
+            <div class="card-head">
+              <h3>拓扑选链（点击链路直接填入当前规则）</h3>
+              <div class="topo-legend">
+                <span class="legend-item"><i class="lg-dot lg-nvlink"></i>NVLink</span>
+                <span class="legend-item"><i class="lg-dot lg-supernode"></i>Supernode</span>
+                <span class="legend-item"><i class="lg-dot lg-rdma"></i>RDMA</span>
+                <span class="legend-item"><i class="lg-dot lg-fault"></i>已选故障链路</span>
+                <span id="fault-topo-active-hint" class="pill pill-muted">当前编辑：规则 #0</span>
+              </div>
+            </div>
+            <div id="fault-topo-graph-wrap" class="topo-graph-wrap"></div>
+            <small class="muted">先点击规则卡片选中它，再点击图中任意链路即可将 <code>[src, dst]</code> 自动填入该规则；若尚无规则会自动新建。</small>
+          </div>
+
+          <div class="fault-editor-pane">
+            <div class="card grid-4">
+          <label class="field">
+            <span>配置存储方式</span>
+            <select id="fault-mode">
+              <option value="none">不启用 / 无</option>
+              <option value="inline">内联写入 cluster.json (ns3.fault_injection)</option>
+              <option value="file">独立文件传入 (--ns3-fault-config)</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>全局开关 enabled</span>
+            <select id="fault-enabled">
+              <option value="true">true（启用）</option>
+              <option value="false">false（停用）</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>网络分区策略 on_partition</span>
+            <select id="fault-on-partition">
+              <option value="error" selected>error（链路不通时提前报错，推荐）</option>
+              <option value="warn">warn（告警并继续，仅用于可恢复临时断链）</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>随机种子 seed</span>
+            <input id="fault-seed" type="number" placeholder="1" />
+          </label>
+          <label class="field">
+            <span>最大事件数 max_events</span>
+            <input id="fault-max-events" type="number" min="1" placeholder="100000" />
+          </label>
+          <label class="field">
+            <span>跨层回退 allow_cross_tier_fallback</span>
+            <select id="fault-fallback">
+              <option value="false">false（默认禁止）</option>
+              <option value="true">true（允许回退到 RDMA）</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>重传超时 rto.ib_timeout</span>
+            <input id="fault-rto-timeout" type="number" min="0" placeholder="12" />
+            <small>单次 RTO = 4.096 µs × 2^N（12 ≈ 16.8 ms，14 ≈ 67.1 ms，20 ≈ 4.29 s）</small>
+          </label>
+          <label class="field">
+            <span>重传次数 rto.ib_retry_cnt</span>
+            <input id="fault-rto-retry" type="number" min="0" placeholder="7" />
+          </label>
+        </div>
+
+        <div id="fault-rules-container"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 标签页：CLI 参数（从 argparse 自动生成） -->
+      <section id="tab-cli" class="tab-panel">
+        <div class="panel-header">
+          <h2>仿真器运行参数 (CLI Flags)</h2>
+          <div class="actions">
+            <input id="cli-search" type="search" placeholder="搜索参数名或说明..." class="input-search" />
+            <button id="btn-reset-cli" class="btn btn-secondary btn-sm">全部恢复默认</button>
+          </div>
+        </div>
+        <p class="muted">
+          表单由 <code>serving/cli_args.py</code> 自动生成；仅显式修改过的值会写入最终命令行。
+        </p>
+        <div id="cli-groups-container"></div>
+      </section>
+
+      <!-- 标签页：工作负载与监控 -->
+      <section id="tab-workload" class="tab-panel">
+        <div class="panel-header">
+          <h2>工作负载与资源监控</h2>
+        </div>
+
+        <div class="card grid-2">
+          <label class="field">
+            <span>请求数据集 --dataset（仓库相对路径 .jsonl）</span>
+            <select id="workload-select"></select>
+            <small id="workload-info"></small>
+          </label>
+          <label class="field">
+            <span>请求条数 --num-reqs（0 表示加载全部）</span>
+            <input id="workload-num-reqs" type="number" min="0" value="30" />
+          </label>
+        </div>
+
+        <div class="card">
+          <h3>资源看门狗 (<code>scripts/monitor_run.py</code>)</h3>
+          <div class="grid-4">
+            <label class="field">
+              <span>启用 monitor_run.py 包装</span>
+              <select id="monitor-enabled">
+                <option value="false" selected>关闭（默认）</option>
+                <option value="true">启用（防 OOM 保护）</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>最大 RSS 内存 --max-rss-gib (GiB)</span>
+              <input id="monitor-max-rss" type="number" min="1" value="48" />
+            </label>
+            <label class="field">
+              <span>宿主机最低可用内存 --min-available-gib (GiB)</span>
+              <input id="monitor-min-avail" type="number" min="1" value="16" />
+            </label>
+            <label class="field">
+              <span>任务超时时间（秒）</span>
+              <input id="monitor-timeout" type="number" min="10" value="7200" />
+            </label>
+          </div>
+        </div>
+      </section>
+
+      <!-- 标签页：JSON 与命令预览 -->
+      <section id="tab-preview" class="tab-panel">
+        <div class="panel-header">
+          <h2>命令预览与原始 JSON 编辑</h2>
+          <div class="actions">
+            <button id="btn-copy-cmd" class="btn btn-secondary">复制命令</button>
+            <button id="btn-apply-raw-json" class="btn btn-secondary">应用 JSON 修改</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>生成的仿真命令</h3>
+          <pre id="cmd-preview" class="code-box"></pre>
+        </div>
+
+        <div class="card">
+          <h3>cluster.json</h3>
+          <textarea id="raw-cluster-json" class="json-editor" spellcheck="false"></textarea>
+        </div>
+      </section>
+
+      <!-- 标签页：运行记录与结果 -->
+      <section id="tab-runs" class="tab-panel">
+        <div class="panel-header">
+          <h2>运行记录与结果查看</h2>
+          <button id="btn-refresh-runs" class="btn btn-secondary">刷新列表</button>
+        </div>
+
+        <div class="runs-grid">
+          <div class="card">
+            <h3>历史任务</h3>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>任务</th>
+                    <th>状态</th>
+                    <th>运行时间</th>
+                    <th>后端</th>
+                    <th>模型</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody id="runs-table-body"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card" id="run-detail-card">
+            <div class="card-head">
+              <h3 id="detail-title">请选择一条运行记录</h3>
+              <div class="actions" id="detail-actions"></div>
+            </div>
+
+            <div id="detail-summary"></div>
+
+            <div id="detail-comm-viz" class="comm-viz hidden"></div>
+
+            <div class="log-controls">
+              <select id="log-stream-select">
+                <option value="stdout">stdout.log</option>
+                <option value="stderr">stderr.log</option>
+              </select>
+              <input id="log-filter" type="search" placeholder="过滤日志关键字..." />
+            </div>
+            <pre id="log-output" class="log-box"></pre>
+
+            <div id="detail-files"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- 已保存配置弹窗 -->
+  <div id="saved-modal" class="modal hidden">
+    <div class="modal-box">
+      <div class="card-head">
+        <h3>已保存的配置 (<code>webui_runs/saved/</code>)</h3>
+        <button id="btn-close-saved-modal" class="btn btn-ghost btn-sm">关闭</button>
+      </div>
+      <div id="saved-list"></div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

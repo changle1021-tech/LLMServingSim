@@ -18,6 +18,7 @@ Environment:
   SIM_DETACHED        0 for interactive mode (default), 1 for detached mode
   SIM_MEMORY          Optional Docker memory limit, also used as memory-swap
   SIM_CPUS            Optional Docker CPU limit
+  SIM_WEBUI_PORT      Optional host loopback port forwarded to container WebUI (e.g. 8765)
   SIM_IMAGE           Docker image (default: astrasim/tutorial-micro2024)
 EOF
 }
@@ -65,11 +66,14 @@ fi
 if [[ -n "${SIM_CPUS:-}" ]]; then
   docker_args+=(--cpus "$SIM_CPUS")
 fi
+if [[ -n "${SIM_WEBUI_PORT:-}" ]]; then
+  docker_args+=(-p "127.0.0.1:${SIM_WEBUI_PORT}:${SIM_WEBUI_PORT}")
+fi
 docker_args+=(-v "$REPO_ROOT:/app/LLMServingSim" -w /app/LLMServingSim
   "$SIM_IMAGE" bash -c)
 if [[ "$SIM_DETACHED" == 1 ]]; then
-  docker_args+=('pip3 install pyyaml pyinstrument rich pandas==1.5.3 numpy==1.23.5 scipy==1.10.1 matplotlib==3.5.3 && touch /tmp/llmsim-sim-ready && exec sleep infinity')
+  docker_args+=('pip3 install pyyaml pyinstrument rich pandas==1.5.3 numpy==1.23.5 scipy==1.10.1 matplotlib==3.5.3 fastapi uvicorn && touch /tmp/llmsim-sim-ready && exec sleep infinity')
 else
-  docker_args+=('pip3 install pyyaml pyinstrument rich pandas==1.5.3 numpy==1.23.5 scipy==1.10.1 matplotlib==3.5.3 && exec bash')
+  docker_args+=('pip3 install pyyaml pyinstrument rich pandas==1.5.3 numpy==1.23.5 scipy==1.10.1 matplotlib==3.5.3 fastapi uvicorn && exec bash')
 fi
 exec docker "${docker_args[@]}"
