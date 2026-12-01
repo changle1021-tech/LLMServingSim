@@ -6,6 +6,7 @@ from pathlib import Path
 import yaml
 
 from .logger import get_logger
+from .config_error import ConfigError
 from .ns3_faults import check_legacy_faults, format_fault_events, prepare_fault_injection
 from .ns3_nccl import validate_nccl_config
 
@@ -131,16 +132,16 @@ def prepare_ns3_inputs(astra_sim, run_paths, cluster, options=None, base_dirs=()
     nccl_cfg = validate_nccl_config(options.get('nccl'))
     host_delay = options.get('host_dispatch_latency_ns', 0)
     if type(host_delay) is not int or not 0 <= host_delay <= 2**63-1:
-        raise ValueError('ns3.host_dispatch_latency_ns must be a nonnegative int64')
+        raise ConfigError('ns3.host_dispatch_latency_ns must be a nonnegative int64', path='/ns3/host_dispatch_latency_ns')
     max_subflows = options.get('max_subflows', DEFAULT_MAX_SUBFLOWS)
     if type(max_subflows) is not int or not 0 <= max_subflows <= _UINT32_MAX:
-        raise ValueError('ns3.max_subflows must be a nonnegative uint32')
+        raise ConfigError('ns3.max_subflows must be a nonnegative uint32', path='/ns3/max_subflows')
     pxn = options.get('pxn', DEFAULT_PXN_MODE)
     if not isinstance(pxn, str) or pxn not in SUPPORTED_PXN_MODES:
-        raise ValueError(f'ns3.pxn must be one of {list(SUPPORTED_PXN_MODES)}')
+        raise ConfigError(f'ns3.pxn must be one of {list(SUPPORTED_PXN_MODES)}', path='/ns3/pxn')
     pxn_chunk = options.get('pxn_chunk', DEFAULT_PXN_CHUNK)
     if type(pxn_chunk) is not int or not 1 <= pxn_chunk <= _UINT64_MAX:
-        raise ValueError('ns3.pxn_chunk must be a positive uint64')
+        raise ConfigError('ns3.pxn_chunk must be a positive uint64', path='/ns3/pxn_chunk')
     count = cluster['total_npu']
     directory = Path(run_paths.inputs_root) / 'ns3'
     output = directory / 'output'

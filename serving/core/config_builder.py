@@ -8,6 +8,7 @@ from .utils import get_config, num_experts as _num_experts
 from .pim_model import PIMModel
 from .logger import get_logger
 from .hardware_defaults import apply_hardware_defaults
+from .config_error import ConfigError
 
 class FlowStyleList(list): pass
 
@@ -104,16 +105,26 @@ def _resolve_parallelism(instance, model_config):
 
     # --- Validate ---
     if num_npus != tp_size * pp_size:
-        raise ValueError(f"num_npus ({num_npus}) != tp_size ({tp_size}) * pp_size ({pp_size})")
+        raise ConfigError(
+            f"num_npus ({num_npus}) != tp_size ({tp_size}) * pp_size ({pp_size})",
+            path="/num_npus",
+        )
     if tp_size < 1 or pp_size < 1 or ep_size < 1:
-        raise ValueError(f"Parallelism degrees must be >= 1: tp_size={tp_size}, pp_size={pp_size}, ep_size={ep_size}")
+        raise ConfigError(
+            f"Parallelism degrees must be >= 1: tp_size={tp_size}, pp_size={pp_size}, ep_size={ep_size}",
+            path="/tp_size",
+        )
     if dp_group is None and ep_size > tp_size:
-        raise ValueError(f"ep_size ({ep_size}) > tp_size ({tp_size}) requires dp_group to be set")
+        raise ConfigError(
+            f"ep_size ({ep_size}) > tp_size ({tp_size}) requires dp_group to be set",
+            path="/ep_size",
+        )
     num_hidden_layers = model_config.get("num_hidden_layers")
     if num_hidden_layers is not None and pp_size > num_hidden_layers:
-        raise ValueError(
+        raise ConfigError(
             f"pp_size ({pp_size}) exceeds the model's transformer block count "
-            f"({num_hidden_layers}); a pipeline stage cannot be empty"
+            f"({num_hidden_layers}); a pipeline stage cannot be empty",
+            path="/pp_size",
         )
     if is_moe:
         num_experts = _num_experts(model_config)
