@@ -209,13 +209,16 @@ wave-synchronizing them.
 
 `scheduler.add_done(npu_id, sys, current)` consumes the cycle count:
 
-- Updates per-request running totals (cycles spent in this iteration
-  attributed to each request based on `q_list`).
-- A token counts as produced when the request has caught up to the
-  length it had already reached (`num_computed_tokens >=
-  num_tokens_reached`), at which point `num_tokens_reached` advances by
-  one. A resumed request recomputing its history stays silent until it
-  gets there, so recomputation is not double-counted as generation.
+- Uses the retiring batch's starting offset and scheduled token count
+  to determine how far each request progressed. It skips callbacks
+  for batches invalidated by preemption and for requests that have
+  finished or moved to a different instance.
+- Records TTFT when the last prompt chunk completes. When the completed
+  range reaches `num_tokens_reached`, the scheduler advances that counter
+  by the generated token count. A resumed request must finish recomputing
+  its history before generating another token.
+- Publishes prefix-cache blocks only through the completed range, after
+  rolling back any rejected draft tokens.
 - A request is finished when `num_tokens_reached >= request.output`,
   where `output` is the **total** target length, prompt included. The
   condition is deliberately *not* on `num_computed_tokens`, which
@@ -224,10 +227,11 @@ wave-synchronizing them.
   `add_latency()` then stamps `end_time` and `latency`.
 - Returns `(prompt_t, gen_t, end_reqs)` to the main loop.
 
-For prefill instances (`pd_type="prefill"`), finished requests are
-**transferred** to a decode instance via
-`router.transfer_prefill_request`. The KV cache transfer cost is
-modeled as inter-link bandwidth based on KV size.
+For prefill instances (`pd_type="prefill"`), completion of the final
+prompt chunk triggers `router.transfer_prefill_request` to move the
+request to a decode instance. The first output token counts toward
+generation throughput at that completion. The simulator models KV
+transfer costs using the inter-link bandwidth and KV size.
 
 ## Stage 10, Output
 

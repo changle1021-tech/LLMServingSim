@@ -2,6 +2,12 @@
 
 LLMServingSim simulator core. Run as `python -m serving --cluster-config <...> [...]`.
 
+With overlapping pipeline batches, the scheduler uses each completed batch's
+token range to update request state and publish prefix-cache entries. The final
+prefill chunk records TTFT, counts the first output token in generation
+throughput, and triggers the handoff in disaggregated runs. See the
+[request lifecycle](../docs/docs/simulator/request-lifecycle.md#stage-9-marked-done).
+
 The ns-3 backend follows the analytical frontend's controller/follower and
 iteration-completion protocol. The frontend pins its congestion-control mode
 (DCQCN by default), inherits only the common link from `hardware.yaml`, and

@@ -35,6 +35,8 @@ LLMServingSim is a cycle-level simulator for LLM serving infrastructure. It pair
 Multi-rank instance completion follows the slowest rank in each workload
 iteration in both analytical and ns-3 backends, while the first rank may
 continue to admit PP lookahead work. Rebuild ns-3 after updating this contract.
+With chunked prefill, a disaggregated request transfers to decode after its
+final prompt chunk completes. See the [request lifecycle](https://llmservingsim.ai/docs/simulator/request-lifecycle#stage-9-marked-done).
 
 ## Getting Started
 

@@ -43,9 +43,9 @@ moe_dp_tp 3262645721
 moe_dp_pp 2015406001
 moe_dp_tp_pp 1730954266
 dual_node_moe_dp_ep 1475884259
-dp_pp_uneven 14587370533
-moe_dp_pp_uneven 8771488360
-moe_dp_tp_pp_uneven 11598613574
+dp_pp_uneven 14616498599
+moe_dp_pp_uneven 8326404247
+moe_dp_tp_pp_uneven 11557710393
 moe_dp_ep_uneven 15970244339
 pd 1662365757
 pd_per_instance_config 1662365757

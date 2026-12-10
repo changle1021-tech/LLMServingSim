@@ -68,6 +68,10 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
 
 ### Fixed
 
+- Fix premature prefill-to-decode handoff when pipeline batches overlap.
+  The scheduler accounts for the completed batch's token range and ignores
+  callbacks invalidated by preemption or handoff. The final prefill chunk
+  records TTFT and counts the first output token in generation throughput.
 - Pin the ns-3 congestion-control mode instead of inheriting the template's
   `CC_MODE 12`, which `RdmaHw` does not implement and which silently disabled
   rate control. The default is DCQCN; `ns3.config.CC_MODE` accepts 1, 3, 7, 8

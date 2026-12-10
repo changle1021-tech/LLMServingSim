@@ -466,7 +466,7 @@ class Scheduler:
         after a decode step and fills ``spec_token_ids``, so a request working
         through a prefill chunk, or recomputing after preemption, has none.
         """
-        if self.spec is None or self.spec.N <= 0:
+        if req.is_init or self.spec is None or self.spec.N <= 0:
             return 0
         if req.num_tokens_reached - req.num_computed_tokens != 1:
             return 0
@@ -484,6 +484,10 @@ class Scheduler:
         decode state" path -- the tiers are what preserve it.
         """
         self.kv.preempt(req)
+        # A late completion from before preemption no longer owns any KV,
+        # even if this instance has already re-admitted the request.
+        for batch in self.inflight:
+            batch.scheduled_tokens.pop(req.id, None)
         req.status = RequestStatus.PREEMPTED
         req.num_computed_tokens = 0
         # The draft belonged to a step that will not complete, and vLLM drops
@@ -630,26 +634,16 @@ class Scheduler:
 
         self.logger.info("Batch #%d is done", batch.batch_id)
 
-        for req in batch.requests:
-            if req.status == RequestStatus.FINISHED:
-                # With pp_size > 1 a request is legitimately in more than one
-                # in-flight batch, so it can finish on an earlier batch while a
-                # later one is still running. vLLM V1 skips exactly this in
-                # ``update_from_output`` -- "the request is already finished.
-                # This can happen if the request is aborted while the model is
-                # executing it (e.g., in pipeline parallelism)" -- and drops that
-                # batch's output whole, tokens included: they are past the
-                # request's target, so nothing wants them.
-                #
-                # Without this the completion path below runs once per in-flight
-                # batch: duplicate rows in the per-request CSV, req_cnt counted
-                # twice, end_time and latency overwritten with the later batch's
-                # clock, and a KeyError in cache_blocks, whose req_to_blocks
-                # entry the first pass already freed.
+        for index, req in enumerate(batch.requests):
+            num_new = batch.scheduled_tokens.get(req.id)
+            if (num_new is None or req.status != RequestStatus.RUNNING
+                    or req.instance_id != self.instance_id):
                 continue
-            num_new = batch.scheduled_tokens[req.id]
-            # num_computed_tokens was already advanced at schedule time.
-            prefill_done_now = req.is_init and req.num_computed_tokens >= req.original_input
+            # The request's scheduling cursor may already include another
+            # pipeline stage's work. Only this batch's token range has retired.
+            completed_end = batch.k_list[index] + num_new
+            n_draft = batch.spec_scheduled.get(req.id, 0)
+            prefill_done_now = req.is_init and completed_end >= req.original_input
 
             if prefill_done_now:
                 # TTFT is recorded exactly once. A resumed request has is_init
@@ -657,35 +651,14 @@ class Scheduler:
                 req.is_init = False
                 req.set_ttft(finish)
                 prompt_t += num_new + req.prefix_cache_hit
-                if self.enable_prefix_caching:
-                    self.kv.cache_blocks(req, req.num_computed_tokens)
-                if self.pd_type == "prefill":
-                    # The prefill instance ran through lm_head and the sampler, so
-                    # the first output token exists: advance the reached length or
-                    # the decode instance receives a request with nothing left to
-                    # schedule (num_tokens_reached == num_computed_tokens) and
-                    # deadlocks. gen_t is deliberately left to the decode side,
-                    # which is where this token has always been counted.
-                    req.num_tokens_reached += 1
-                    self.logger.info("Request #%d is prefill done, sent to decode instance", req.id)
-                    self.kv.free(req)
-                    self._retire(req)
-                    end_reqs.append(req)
-                    continue
-            elif num_new > 1:
-                # Chunk of a prefill, or a resumed request catching up.
+            elif not n_draft and (num_new > 1 or completed_end < req.num_tokens_reached):
+                # A prefill or recomputation chunk can be a single token.
                 prompt_t += num_new
-                if self.enable_prefix_caching:
-                    self.kv.cache_blocks(req, req.num_computed_tokens)
-            elif (self._grouped_kv and self.enable_prefix_caching
-                  and req.num_computed_tokens < req.num_tokens_reached):
-                # A one-token catch-up chunk can complete a cacheable page.
-                self.kv.cache_blocks(req, req.num_computed_tokens)
 
             # A token is produced exactly when the request has caught up to the
             # length it had reached. A resumed request recomputing its history
             # has not, so it stays silent until it does.
-            if req.num_computed_tokens >= req.num_tokens_reached:
+            if completed_end >= req.num_tokens_reached:
                 # Speculative decoding commits the bonus token plus whatever
                 # prefix of the draft the target accepted, and rolls the
                 # rejected slots back -- vLLM's
@@ -694,10 +667,11 @@ class Scheduler:
                 # tokens; a block holding a rejected token must never be hashed,
                 # or a later request could hit on text the model never emitted.
                 accepted = 0
-                n_draft = batch.spec_scheduled.get(req.id, 0)
                 if n_draft:
                     accepted = self.spec.draw(n_draft)
-                    req.num_computed_tokens -= (n_draft - accepted)
+                    rejected = n_draft - accepted
+                    req.num_computed_tokens -= rejected
+                    completed_end -= rejected
                     self.spec_drafted += n_draft
                     self.spec_accepted += accepted
                 req.num_spec_scheduled = 0
@@ -711,13 +685,18 @@ class Scheduler:
                 gen_t += committed
                 if not prefill_done_now:
                     req.add_itl(finish)
-                if self.enable_prefix_caching:
-                    self.kv.cache_blocks(req, req.num_computed_tokens)
+
+            if self.enable_prefix_caching:
+                self.kv.cache_blocks(req, completed_end)
+            if prefill_done_now and self.pd_type == "prefill":
+                self.logger.info("Request #%d is prefill done, sent to decode instance", req.id)
+                self.kv.free(req)
+                self._retire(req)
+                end_reqs.append(req)
+                continue
 
             if req.num_tokens_reached >= req.output:
                 self.logger.info("Request #%d is done", req.id)
-                if self.enable_prefix_caching:
-                    self.kv.cache_blocks(req, req.num_computed_tokens)
                 self.kv.free(req)
                 req.add_latency(finish)
                 self._retire(req)

@@ -179,7 +179,7 @@ class Batch:
         # Request: at ``pp_size > 1`` a request is re-examined by a later
         # ``schedule()`` while this batch is still in flight, and that call
         # rewrites the request's own fields for the step it is building.
-        self.scheduled_tokens = None
+        self.scheduled_tokens = {}
         self.spec_scheduled = {}
     def log(self):
         print("-------------------------Batch Log------------------------")

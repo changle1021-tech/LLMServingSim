@@ -798,7 +798,7 @@ def main():
         # Manually adding request (legacy: route all upfront)
         for i in range(16):
             for sched in schedulers:
-                sched.add_request([i, sched.model, 64, 128, 0, i % num_instances])
+                sched.add_request([i, sched.model, 64, 128, 0, sched.instance_id])
 
     # Simulator start
     current = 0 # current tick of the system
