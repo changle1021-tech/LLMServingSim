@@ -2,6 +2,28 @@
 
 LLMServingSim simulator core. Run as `python -m serving --cluster-config <...> [...]`.
 
+With overlapping pipeline batches, the scheduler uses each completed batch's
+token range to update request state and publish prefix-cache entries. The final
+prefill chunk records TTFT, counts the first output token in generation
+throughput, and hands off requests that need more tokens in disaggregated runs. See the
+[request lifecycle](../docs/docs/simulator/request-lifecycle.md#stage-9-marked-done).
+
+The ns-3 backend follows the analytical frontend's controller/follower and
+iteration-completion protocol. The frontend pins its congestion-control mode
+(DCQCN by default), inherits only the common link from `hardware.yaml`, and
+refuses a nonzero `ns3.host_dispatch_latency_ns` under async scheduling. See the
+[ns-3 backend guide](../docs/docs/simulator/ns3-backend.md).
+
+For packet-level network simulation, select `--network-backend ns3` and retain
+its network counters with `--keep-inputs`. See the
+[ns-3 monitoring guide](../docs/docs/simulator/ns3-backend.md#network-monitoring)
+for port throughput, configured QP rates and offline interactive plots.
+
+To study link degradation, packet loss or link failure, add `ns3.faults` to the
+cluster config; see the
+[fault injection guide](../docs/docs/simulator/ns3-backend.md#link-fault-injection).
+Faults require `--network-backend ns3`.
+
 When comparing a new DP benchmark, match each instance's KV pool to the
 corresponding complete `kv_cache.capacity.per_engine` observation, not the
 frontend's aggregate block count. This does not change the simulator's memory
@@ -52,6 +74,9 @@ for its local eager scope and unsupported memory/distribution modes.
 The catalog and source config are included, but no Kimi performance bundle
 is committed. Ordinary `python -m serving` has no duration-replay flag and
 cannot use this path for scheduler capacity admission.
+
+DeepSeek-V4.1 Flash uses [per-group KV pages, window recycling, and local prefix reuse](../docs/docs/simulator/request-lifecycle.md#deepseek-v41-flash-kv-pool-capacity)
+on the synthetic H100 TP1/DP16/EP16 profile.
 
 ## Layout
 
@@ -265,6 +290,29 @@ whether a sparse-selection branch applies. `profiler/core/stack.py` owns those
 rules and both the profiler and the simulator import it. A uniform stack is the
 degenerate case: one entry per axis, one block built and replayed for every
 layer.
+
+GLM-5.3-Flash uses the separate `glm5_next` text catalog and a source-derived
+45-layer KDA/MLA and dense/MoE schedule. Its trace represents the four-stream
+mHC path, including the model's first/last-layer handling, and dedicated
+geometry formulas describe logical tensors and cache state (BF16 or FP8 MLA KV).
+At PP1 with TP and DP both greater than one and full TP × DP expert parallelism,
+KDA and MLA use the shared [attention SP collectives](../docs/docs/simulator/parallelism-mechanics.md#attention-wide-sequence-parallelism).
+A synthetic H100 roofline profile bundle (`synthetic: true`, not Kineto-measured)
+and cluster configs (`configs/cluster/h100_glm5_3_flash_*.json`) are shipped for
+simulation testing; real GPU coverage and vLLM bench validation remain pending.
+PP handoff (`pipeline_handoff_bytes`), MTP drafter emission (`glm5_next.yaml`
+with `index_share_for_mtp_iteration` and `linear_attention_spec.csv`), P/D
+disaggregation (MLA KV + KDA state transfer in Chakra), PIM decode attention
+offload (with sub-batch interleaving while keeping KDA on NPU), and NPU or
+CPU/CXL prefix reuse with KDA state checkpoints are all supported. See the
+[prefix-cache mechanics](../docs/docs/simulator/scheduling/prefix-caching.md#glm-53-recurrent-state-checkpoints).
+DeepSeek-V4.1-Flash similarly supports mHC PP handoff, DP=1 compressed KV and
+MXFP4 weight sizing, CPU/CXL second-tier prefix pooling (including over grouped
+FlashMLA pages), PIM decode attention offload (`indexer_attention`) with
+sub-batch interleaving, MTP drafter passes (`deepseek_v41.yaml` + synthetic
+`mtp.csv`), and node-local Engram `effective_edp_size > 1` collectives.
+Cache formulas describe logical payloads; allocator padding, workspaces and
+quantization-scale residency still need native capacity observations.
 
 Latencies come from the profiler's per-category CSVs under
 `profiler/perf/<hardware>/<model>/<variant>/tp<N>/` — `dense.csv` (keyed on

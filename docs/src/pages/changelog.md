@@ -41,6 +41,31 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
   curve's mean. See
   [speculative decoding](https://llmservingsim.ai/docs/examples/advanced/speculative-decoding#per-position-acceptance)
   ([#85](https://github.com/casys-kaist/LLMServingSim/issues/85)).
+- Support DeepSeek-V4.1 Flash profiling, mHC sequence-parallel attention,
+  P/D KV transfers, and grouped FlashMLA KV pages on H100 TP1/DP16/EP16.
+  The synthetic H100 profile supports local prefix reuse and window-page
+  recycling. See the [request lifecycle](https://llmservingsim.ai/docs/simulator/request-lifecycle#deepseek-v41-flash-kv-pool-capacity).
+
+- Add v2 run-time link fault injection to the ns-3 backend under
+  `ns3.fault_injection` (replacing legacy `ns3.faults`, which now raises a
+  migration error). Each rule composes orthogonal `target` (`link` or `links`,
+  `direction: "both" | "forward"`), `effect` (`bandwidth`, `loss`, `delay` with
+  per-packet FIFO-preserving `jitter_ns`, and `down` with `hard` rerouting or
+  orthogonal `blackhole` silent drop), and `schedule` (`window` with optional
+  `end_ns`/`duration_ns`, or `periodic` flapping capped by `max_events`).
+  Global controls cover `enabled`, deterministic `seed` (`FAULT_SEED`),
+  `on_partition` (`"warn"` | `"error"`), `allow_cross_tier_fallback` (default
+  `false`, locking `down(mode="hard")` reroutes to each host pair's initial
+  tier unless explicitly opted in), `pump_window_ns`, and `rto`
+  (`ib_timeout`, `ib_retry_cnt`, mutually exclusive with `ns3.config.IB_*`).
+  `ns3.fault_injection` accepts either an inline JSON object or a standalone
+  JSON file path, and `--ns3-fault-config <path>` overrides it from the CLI.
+  Frontend compilation lives in `serving/core/ns3_faults.py` and backend
+  execution in `LinkFaultInjector` (`ns-3/scratch/fault_injector.h`), using a
+  fixed 9-column `faults.txt` / `faults.csv` protocol. Runs without active
+  faults (or `enabled: false`) are unchanged; non-ns3 backends warn and skip
+  active rules. Rebuild ns-3 with `scripts/compile.sh --backend ns3`. See
+  [link fault injection](https://llmservingsim.ai/docs/simulator/ns3-backend#link-fault-injection).
 - Introduce [Simthesizer](https://simthesizer.ai/), a sibling project for
   coding-agent-driven simulator development, on the website's landing page.
   An equal-width split below the LLMServingSim hero presents LLMServingSim 2.0
@@ -54,6 +79,23 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
   cache, ASTRA-Sim networking, heterogeneous and disaggregated systems, model
   architectures and workloads, and the research section lists all three
   LLMServingSim publications.
+- Add GLM-5.3-Flash's native model configuration, KDA/MLA and mHC catalog,
+  configuration-driven layer schedule, TP shape emulation and logical tensor/cache
+  sizing, with NPU and CPU/CXL prefix reuse backed by completed KDA state
+  checkpoints and pooled-tail state when a boundary splits an index pool.
+  Include source-derived PP handoff and MTP sizing; MTP requires an acquired
+  drafter catalog. Preserve BF16 projection/activation and FP32 mixing/state
+  precision inside the FP8 checkpoint. GPU coverage and a measured profile
+  bundle remain required before latency validation; vision, MTP, PP and SP
+  execution are not certified. P/D and attention offload remain unsupported.
+  See the
+  [model guide](https://llmservingsim.ai/docs/examples/model-families/sparse-attention#glm-53-flash-is-a-separate-text-path).
+- Record ns-3 port throughput and configured RDMA QP rates independently of
+  packet tracing, with peer-node mapping and an offline interactive plotting
+  command. Counter observation adds no simulator events. Retain the run with
+  `--keep-inputs` and rebuild the ns-3 backend before using the new outputs.
+  The sampling design follows SimAI/ns-3-alibabacloud. See
+  [network monitoring](https://llmservingsim.ai/docs/simulator/ns3-backend#network-monitoring).
 
 ### Changed
 
@@ -104,6 +146,17 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
   cache blocks early. A batch whose request is preempted while it is in flight
   now delivers its output as stale output, as in vLLM 0.31
   ([#91](https://github.com/casys-kaist/LLMServingSim/issues/91)).
+- Keep rejected speculative tokens out of prompt throughput and the prefix cache.
+- Pin the ns-3 congestion-control mode instead of inheriting the template's
+  `CC_MODE 12`, which `RdmaHw` does not implement and which silently disabled
+  rate control. The default is DCQCN; `ns3.config.CC_MODE` accepts 1, 3, 7, 8
+  or 10, and the run manifest records the effective mode and packet settings.
+  ns-3 results produced with the old template ran without congestion control
+  on switched topologies; rerun them.
+- Stop ns-3 runs from inheriting `hardware.yaml`'s per-operation
+  `collective_links`, which made configs that omit link settings fail. ns-3
+  inherits the common link only and warns that an inherited `link_bw` is an
+  analytical Ring fit used as a physical rate.
 - State the MIT License in the website footer and contributor welcome page,
   matching the repository's `LICENSE`; both previously said Apache 2.0.
 - Match vLLM V1's KV block reuse order: uncached blocks return to the free-list
@@ -111,8 +164,9 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
   the existing shared allocator and reference counts.
   Keep RTX4090 validation tables, the homepage card and its static plot in sync
   with the regenerated benchmark results.
-- Delay an ASTRA-Sim instance's tail-rank completion report until every rank
-  has completed the same workload iteration. Rank-local work after the final
+- Delay an ASTRA-Sim instance's tail-rank completion report in both analytical
+  and ns-3 backends until every rank has completed the same workload iteration.
+  Rebuild the ns-3 executable to apply the fix. Rank-local work after the final
   TP collective can no longer let faster boundary ranks retire a batch, free
   its scheduler state and under-report latency while a middle rank is still
   running. PP lookahead remains available because ranks already executing a

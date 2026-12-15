@@ -484,7 +484,7 @@ class Scheduler:
         after a decode step and fills ``spec_token_ids``, so a request working
         through a prefill chunk, or recomputing after preemption, has none.
         """
-        if self.spec is None or self.spec.N <= 0:
+        if req.is_init or self.spec is None or self.spec.N <= 0:
             return 0
         if req.num_tokens_reached - req.num_computed_tokens != 1:
             return 0
@@ -661,21 +661,8 @@ class Scheduler:
         self.logger.info("Batch #%d is done", batch.batch_id)
 
         for req in batch.requests:
-            if req.status == RequestStatus.FINISHED:
-                # With pp_size > 1 a request is legitimately in more than one
-                # in-flight batch, so it can finish on an earlier batch while a
-                # later one is still running. vLLM V1 skips exactly this in
-                # ``update_from_output`` -- "the request is already finished.
-                # This can happen if the request is aborted while the model is
-                # executing it (e.g., in pipeline parallelism)" -- and drops that
-                # batch's output whole, tokens included: they are past the
-                # request's target, so nothing wants them.
-                #
-                # Without this the completion path below runs once per in-flight
-                # batch: duplicate rows in the per-request CSV, req_cnt counted
-                # twice, end_time and latency overwritten with the later batch's
-                # clock, and a KeyError in cache_blocks, whose req_to_blocks
-                # entry the first pass already freed.
+            # A request can finish or move to decode before a later callback.
+            if req.status == RequestStatus.FINISHED or req.instance_id != self.instance_id:
                 continue
             num_new = batch.scheduled_tokens[req.id]
             computed_after = batch.computed_tokens[req.id]
@@ -686,15 +673,16 @@ class Scheduler:
                 continue
             prefill_done_now = req.is_init and computed_after >= req.original_input
 
+            n_draft = batch.spec_scheduled.get(req.id, 0)
             if prefill_done_now:
                 # TTFT is recorded exactly once. A resumed request has is_init
                 # cleared, so it can never overwrite its own TTFT.
                 req.is_init = False
                 req.set_ttft(finish)
                 prompt_t += num_new + req.prefix_cache_hit
-                if self.enable_prefix_caching and not stale:
-                    self.kv.cache_blocks(req, computed_after)
                 if self.pd_type == "prefill":
+                    if self.enable_prefix_caching:
+                        self.kv.cache_blocks(req, computed_after)
                     # The prefill instance ran through lm_head and the sampler, so
                     # the first output token exists: advance the reached length and
                     # count it in gen_t here. Requests needing only that single
@@ -712,11 +700,9 @@ class Scheduler:
                         self.logger.info("Request #%d is prefill done, sent to decode instance", req.id)
                     end_reqs.append(req)
                     continue
-            elif num_new > 1:
-                # Chunk of a prefill, or a resumed request catching up.
+            elif not n_draft and (num_new > 1 or computed_after < req.num_tokens_reached):
+                # A prefill or recomputation chunk can be a single token.
                 prompt_t += num_new
-                if self.enable_prefix_caching and not stale:
-                    self.kv.cache_blocks(req, computed_after)
 
             # A token is produced exactly when the request has caught up to the
             # length it had reached. A resumed request recomputing its history
@@ -730,7 +716,6 @@ class Scheduler:
                 # tokens; a block holding a rejected token must never be hashed,
                 # or a later request could hit on text the model never emitted.
                 accepted = 0
-                n_draft = batch.spec_scheduled.get(req.id, 0)
                 if n_draft:
                     accepted = self.spec.draw(n_draft)
                     if not stale:
@@ -755,13 +740,12 @@ class Scheduler:
                 gen_t += committed
                 if not prefill_done_now:
                     req.add_itl(finish)
-                if self.enable_prefix_caching and not stale:
-                    self.kv.cache_blocks(req, computed_after)
+
+            if self.enable_prefix_caching and not stale:
+                self.kv.cache_blocks(req, computed_after)
 
             if req.num_tokens_reached >= req.output:
                 self.logger.info("Request #%d is done", req.id)
-                if self.enable_prefix_caching and not stale:
-                    self.kv.cache_blocks(req, computed_after)
                 if not stale:
                     self.kv.free(req)
                 req.add_latency(finish)
@@ -845,6 +829,24 @@ class Scheduler:
 
     def is_request_empty(self):
         return not self.waiting and not self.running and not self.inflight
+
+    def has_schedulable_work(self, current):
+        """Return True if ``start_npu`` may have real work to schedule at ``current``.
+
+        Used by DP dummy-batch coordination so a non-start NPU (for which
+        ``schedule()`` only checks ``_schedule_existing`` and returns ``None``)
+        never hijacks an instance with active or arrived requests into a dummy
+        batch before ``start_npu`` gets to schedule them.
+        """
+        if any(req.num_tokens_reached > req.num_computed_tokens for req in self.running):
+            return True
+        if len(self.running) < self.max_num_seqs:
+            for req in self.waiting:
+                if req.arrival > current:
+                    break
+                if not self._has_stale_output_in_flight(req):
+                    return True
+        return False
 
     def print_result(self):
         # Extract ttft, tpot, and itl values from the completed requests

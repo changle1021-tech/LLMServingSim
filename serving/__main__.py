@@ -553,7 +553,6 @@ def main():
 
     # -------------------------------------- Argument parsing --------------------------------------
     parser = build_arg_parser()
-
     args = parser.parse_args()
     
     # Resolved against the repo root, not ``astra-sim/``. Every other path the
@@ -834,7 +833,7 @@ def main():
         # Manually adding request (legacy: route all upfront)
         for i in range(16):
             for sched in schedulers:
-                sched.add_request([i, sched.model, 64, 128, 0, i % num_instances])
+                sched.add_request([i, sched.model, 64, 128, 0, sched.instance_id])
 
     # Simulator start
     current = 0 # current tick of the system
@@ -1042,7 +1041,9 @@ def main():
         # standing in for.
         elif (new_req is None and instance_id in inst_dp_group
               and not dp_pending[inst_dp_group[instance_id]][instance_id]
-              and len(schedulers[instance_id].inflight) < schedulers[instance_id].pp_size):
+              and len(schedulers[instance_id].inflight) < schedulers[instance_id].pp_size
+              and (sys == schedulers[instance_id].start_npu
+                   or not schedulers[instance_id].has_schedulable_work(current))):
             dg = inst_dp_group[instance_id]
             if any(dp_pending[dg][i] for i in dp_groups[dg]):
                 # Emit a 1-token dummy; the uniform pad-to-max pass below
@@ -1194,7 +1195,6 @@ def main():
                                            dp_min_total_len=min_total_len,
                                            dp_token_counts=tuple(round_batches[m][0].total_len for m in dp_groups[dg]),
                                            dp_valid_token_counts=tuple(sum(round_batches[m][0].q_list) if round_batches[m][0].requests else 0 for m in dp_groups[dg]),
-                                       dp_valid_token_counts=tuple(sum(round_batches[m][0].q_list) if round_batches[m][0].requests else 0 for m in dp_groups[dg]),
                                            dp_rank=dp_rank,
                                            enable_block_copy=inst_cfg["enable_block_copy"],
                                            inputs_root=run_paths.inputs_root,
@@ -1209,8 +1209,8 @@ def main():
                                            inputs_root=run_paths.inputs_root,
                                            save_trace_text=args.save_trace_text,
                                            trace=trace_data,
-                                       custom_coll_resolver=custom_coll_resolver,
-                                       custom_coll_cache_key=custom_coll_cache_key)
+                                           custom_coll_resolver=custom_coll_resolver,
+                                           custom_coll_cache_key=custom_coll_cache_key)
                             # See the twin block above: the NPU that opened a
                             # member's round owes its graph, and that is normally
                             # this poll.
@@ -1285,7 +1285,10 @@ def main():
                     waiting_request[instance_id] = False
                 if instance_id in inst_dp_group and new_req.workload_name is None:
                     new_req.fired.remove(sys)
-                    controller.write_flush(p, _pass_response(router, current, state_changed=True))
+                    # Handing the claim back restores pre-call state; wait for
+                    # the barrier-closing poll (which bumps state_gen) instead
+                    # of emitting pass -1 on every event while peers finish.
+                    controller.write_flush(p, _pass_response(router, current))
                     responded = True
                 else:
                     workload = get_workload(new_req, instances[instance_id]["hardware"], instance_id,

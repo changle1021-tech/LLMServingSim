@@ -29,6 +29,9 @@ Phase B is skipped entirely on any step that preempted. That anti-thrash
 rule is what keeps the running set from oscillating
 preempt → refill → preempt.
 
+A preempted request waits for its older pipeline batches to finish before
+readmission. Other eligible requests can be admitted in the meantime.
+
 ## Admission is one step stale
 
 Phase B's arrival horizon lags by one step, because vLLM's
@@ -185,12 +188,12 @@ across multiple iterations. Without it, a single 32k-token request
 hogs the whole budget and TPOT for other in-flight requests
 collapses.
 
-Concretely, a request whose remaining prefill is 8000 tokens with
-`--long-prefill-token-threshold 1024` runs as eight separate
-8x1024-token chunks across eight scheduler iterations. The
-`Request.num_computed_tokens` field tracks progress; on each
-iteration the scheduler bumps it by however many tokens were just
-processed.
+For example, an 8000-token prefill with
+`--long-prefill-token-threshold 1024` runs in eight chunks of up to
+1024 tokens when the batch budget permits. The scheduler advances
+`Request.num_computed_tokens` when it schedules each chunk. Completion
+uses the token range recorded on the retiring batch, which can finish
+while later chunks are still in flight.
 
 Decode steps continue to run *concurrently* in the same batch, the
 chunked prefill just keeps long prompts from monopolizing.
