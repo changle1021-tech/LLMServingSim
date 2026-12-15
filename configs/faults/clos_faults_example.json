@@ -15,7 +15,7 @@
             "id": "uplink_hard_down",
             "enabled": true,
             "target": {
-                "link": [8, 12],
+                "link": [12, 16],
                 "direction": "both"
             },
             "effect": {

@@ -82,6 +82,7 @@ LLMServingSim/
 
 - **Cluster config (`configs/cluster/`)**: `config_builder.py` infers `num_npus = tp_size * pp_size`, checks `pp_size <= num_hidden_layers`, and regenerates `astra-sim/inputs/{network,system,memory}/*` on every run (do not hand-edit generated files).
 - **Multi-dim topology & `involved_dim`**: innermost dim first — `[tp, dp]` or `[tp, pp, dp]` when `pp > 1`. TP `ALLREDUCE` scopes to TP dim only; EP scopes to DP (and TP if EP spans GPUs), **never** PP. Encoded as `ALLGATHER:0,1` in traces.
+- **Analytical topology selection**: `--network-backend analytical-ca` with `--ca-topology`, and `--network-backend analytical` with `--analytical-topology` (`Switch`, `Ring`, `FullyConnected`, `TwoTierSwitch`). Congestion-aware and `TwoTierSwitch` (using `num_nodes` + `intra_node.link_bw`/`link_latency`) require 1-D topologies; collapse leading size-1 dimensions together with `involved_dim` scopes, per-dim link arrays, and system collective arity while preserving configured collective implementations.
 - **ASTRA-Sim collective sizes**: `ALLREDUCE` and `REDUCESCATTER` take the full pre-partition tensor (activation dtype); `ALLGATHER` takes a per-rank local chunk.
 - **PP stage cuts**: only cut on transformer-block boundaries (`pp_stage_boundaries` in trace header), never by trace line count (size mismatches silently deadlock ASTRA-Sim send/recv).
 - **DP wave sync invariants**:

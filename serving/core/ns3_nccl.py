@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import json
 import math
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -546,6 +547,30 @@ class Ns3NcclPlanner:
         digest = hashlib.sha256(f"{op}:{ranks}:{comm_size}".encode()).hexdigest()[:16]
         prefix = self.cache_dir / f"nccl_{op}_{comm_size}_{digest}"
         write_custom_collective_et(prefix, ranks, flows)
+        meta_path = Path(f"{prefix}.meta.json")
+        if not meta_path.is_file():
+            meta_flows = []
+            for fid, src_pos, dst_pos, size, dep, *rest in flows:
+                received = [dep] if isinstance(dep, int) else list(dep or ())
+                after = rest[1] if len(rest) > 1 else None
+                meta_flows.append({
+                    "fid": int(fid),
+                    "src": int(ranks[src_pos]),
+                    "dst": int(ranks[dst_pos]),
+                    "size": int(size),
+                    "parents": [int(x) for x in received],
+                    "after": int(after) if after is not None else None,
+                })
+            meta_payload = {
+                "op": op,
+                "algo": choice.algo if choice is not None else "",
+                "proto": choice.proto if choice is not None else "",
+                "choice": choice.name if choice is not None else "",
+                "channels": len(choice.channels) if choice is not None else 0,
+                "ranks": [int(r) for r in ranks],
+                "flows": meta_flows,
+            }
+            meta_path.write_text(json.dumps(meta_payload, separators=(",", ":")), encoding="utf-8")
         prefix_str = str(prefix)
         self._et_cache[key] = prefix_str
         return prefix_str

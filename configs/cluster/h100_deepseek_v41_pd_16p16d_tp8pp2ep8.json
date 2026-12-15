@@ -78,679 +78,798 @@
         "src": 0,
         "dst": 48,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 1,
         "dst": 48,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 2,
         "dst": 48,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 3,
         "dst": 48,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 4,
         "dst": 48,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 5,
         "dst": 48,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 6,
         "dst": 48,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 7,
         "dst": 48,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 8,
         "dst": 49,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 9,
         "dst": 49,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 10,
         "dst": 49,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 11,
         "dst": 49,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 12,
         "dst": 49,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 13,
         "dst": 49,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 14,
         "dst": 49,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 15,
         "dst": 49,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 16,
         "dst": 50,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 32,
         "dst": 50,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 17,
         "dst": 50,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 33,
         "dst": 50,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 18,
         "dst": 50,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 34,
         "dst": 50,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 19,
         "dst": 50,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 35,
         "dst": 50,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 20,
         "dst": 50,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 36,
         "dst": 50,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 21,
         "dst": 50,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 37,
         "dst": 50,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 22,
         "dst": 50,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 38,
         "dst": 50,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 23,
         "dst": 50,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 39,
         "dst": 50,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 24,
         "dst": 51,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 40,
         "dst": 51,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 25,
         "dst": 51,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 41,
         "dst": 51,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 26,
         "dst": 51,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 42,
         "dst": 51,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 27,
         "dst": 51,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 43,
         "dst": 51,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 28,
         "dst": 51,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 44,
         "dst": 51,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 29,
         "dst": 51,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 45,
         "dst": 51,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 30,
         "dst": 51,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 46,
         "dst": 51,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 31,
         "dst": 51,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 47,
         "dst": 51,
         "bandwidth_gbps": 3600,
-        "latency_ns": 250
+        "latency_ns": 250,
+        "link_class": "nvlink"
       },
       {
         "src": 0,
         "dst": 52,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 1,
         "dst": 52,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 2,
         "dst": 52,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 3,
         "dst": 52,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 4,
         "dst": 52,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 5,
         "dst": 52,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 6,
         "dst": 52,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 7,
         "dst": 52,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 8,
         "dst": 53,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 9,
         "dst": 53,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 10,
         "dst": 53,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 11,
         "dst": 53,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 12,
         "dst": 53,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 13,
         "dst": 53,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 14,
         "dst": 53,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 15,
         "dst": 53,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 16,
         "dst": 54,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 32,
         "dst": 54,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 17,
         "dst": 54,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 33,
         "dst": 54,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 18,
         "dst": 54,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 34,
         "dst": 54,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 19,
         "dst": 54,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 35,
         "dst": 54,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 20,
         "dst": 54,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 36,
         "dst": 54,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 21,
         "dst": 54,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 37,
         "dst": 54,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 22,
         "dst": 54,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 38,
         "dst": 54,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 23,
         "dst": 54,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 39,
         "dst": 54,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 24,
         "dst": 55,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 40,
         "dst": 55,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 25,
         "dst": 55,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 41,
         "dst": 55,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 26,
         "dst": 55,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 42,
         "dst": 55,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 27,
         "dst": 55,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 43,
         "dst": 55,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 28,
         "dst": 55,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 44,
         "dst": 55,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 29,
         "dst": 55,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 45,
         "dst": 55,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 30,
         "dst": 55,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 46,
         "dst": 55,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 31,
         "dst": 55,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 47,
         "dst": 55,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 52,
         "dst": 56,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 52,
         "dst": 57,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 52,
         "dst": 58,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 52,
         "dst": 59,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 53,
         "dst": 56,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 53,
         "dst": 57,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 53,
         "dst": 58,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 53,
         "dst": 59,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 54,
         "dst": 56,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 54,
         "dst": 57,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 54,
         "dst": 58,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 54,
         "dst": 59,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 55,
         "dst": 56,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 55,
         "dst": 57,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 55,
         "dst": 58,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       },
       {
         "src": 55,
         "dst": 59,
         "bandwidth_gbps": 200,
-        "latency_ns": 500
+        "latency_ns": 500,
+        "link_class": "rdma"
       }
     ],
+    "max_subflows": 0,
+    "pxn": "sender",
+    "pxn_chunk": 131072,
     "packet_payload_size": 1000,
     "host_dispatch_latency_ns": 0,
+    "dump_routes": true,
     "config": {
-      "CC_MODE": 1
+      "CC_MODE": 1,
+      "HEADROOM_FACTOR": 3,
+      "ENABLE_NETWORK_MONITOR": 1,
+      "ENABLE_COMM_TRACE": 2
     }
   }
 }

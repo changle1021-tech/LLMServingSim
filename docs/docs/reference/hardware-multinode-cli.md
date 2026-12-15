@@ -38,17 +38,35 @@ refuses the measurement. For example, a reference mapping that selects
 containing all NICs likewise measures that full set. The tool does not expand a
 reference mapping to all machine NICs.
 
-The global-rank-0 output directory contains the aggregate samples and run
-provenance, followed by the per-repeat results:
+The global-rank-0 output directory contains the combined tiered summary,
+ready-to-merge cluster links, run provenance, and per-tier directories
+(`nvlink/` for intra-node and `rdma/` for inter-node):
 
 ```text
 fresh_dir/
 ├── hardware.yaml
+├── cluster_links.json
 ├── raw_samples.json
 ├── provenance.json
-├── repeat_001/
-│   └── hardware.yaml
-└── ...
+├── nvlink/
+│   ├── hardware.yaml
+│   ├── cluster_links.json
+│   ├── raw_samples.json
+│   ├── node_NNN_nic_before.json
+│   ├── node_NNN_nic_after.json
+│   ├── repeat_001/
+│   │   └── hardware.yaml
+│   └── ...
+├── rdma/
+│   ├── hardware.yaml
+│   ├── cluster_links.json
+│   ├── raw_samples.json
+│   ├── node_NNN_nic_before.json
+│   ├── node_NNN_nic_after.json
+│   ├── repeat_001/
+│   │   └── hardware.yaml
+│   └── ...
+└── COMPLETED.json
 ```
 
 `COMPLETED.json` is written last when the run completes. Failures after output
@@ -56,17 +74,35 @@ creation leave `ABORTED_rank_NNN.json`; global rank 0 also writes `ABORTED.json`
 A rejected preflight leaves the output directory uncreated.
 
 The profiler measures hardware operations; it does not run a model or report
-end-to-end serving timings. Its fitter is the same as the local profiler in
-`profiler/core/hardware.py`: it jointly fits common bandwidth and latency, then
-fits each operation's bandwidth with that common latency fixed. Effective group parameters describe
-the measured group behavior and are not physical NIC rates. The original
-rank-zero CUDA-graph and isolated timing protocol is preserved. The run does
-not split results into intra-node and inter-node groups.
+end-to-end serving timings. By default, it measures and fits **intra-node
+(`nvlink`)** and **inter-node (`rdma`)** tiers separately using independent
+NCCL communicators synchronized by Gloo barriers:
+
+- **`nvlink`**: node 0's local GPUs (`ranks = [0, ..., LOCAL_WORLD_SIZE - 1]`,
+  requires `LOCAL_WORLD_SIZE >= 2`). Fitted with `npus = LOCAL_WORLD_SIZE`.
+- **`rdma`**: one GPU (`local_rank == 0`) per node
+  (`ranks = [0, LOCAL_WORLD_SIZE, ...]`, requires `nnodes >= 2`). Fitted with
+  `npus = nnodes`.
+- **`global`** (optional): pass `--tiers nvlink rdma global` (or
+  `--tiers global`) to also measure the combined multi-node group across all
+  ranks.
+
+Each tier uses the same Ring fitter as `profiler/core/hardware.py`: it jointly
+fits common bandwidth and latency for that tier, then fits each collective's
+bandwidth with that tier's shared latency fixed. When both `nvlink` and `rdma`
+are measured, the top-level `hardware.yaml` (`defaults`) and
+`cluster_links.json` emit 2-D `[nvlink, rdma]` arrays matching ASTRA-Sim's
+innermost-first `[intra, inter]` topology dimensions, while `nvlink/hardware.yaml`
+and `rdma/hardware.yaml` each remain standalone scalar bundles. Effective tier
+parameters describe measured NCCL behavior and are not physical NIC or NVLink
+line rates. The original rank-zero CUDA-graph and isolated timing protocol is
+preserved.
 
 ## Optional operation-specific effective links
 
-The acquisition keeps the original shared-latency rule. An explicit offline
-alternative fits both bandwidth and latency independently for each collective:
+The acquisition keeps the per-tier shared-latency rule. An explicit offline
+alternative fits both bandwidth and latency independently for each collective
+within every measured tier:
 
 ```bash
 python -m profiler.hardware_multinode_links \
@@ -74,11 +110,14 @@ python -m profiler.hardware_multinode_links \
 ```
 
 This reads only the completed primitive measurements, uses the original Ring
-relative-least-squares fitter on every recorded CUDA-graph sample, and saves
-the input/source hashes and residuals in `fresh_links/fit.json`.
-`fresh_links/cluster_links.json` contains the simulator cluster fields
-`link_bw`, `link_latency`, and `collective_links`. Merge those fields into a
-copy of the deployment config; retain the original model, memory, and scheduler
-settings. This alternative has one latency per operation and is a different
-model from the acquisition's shared-latency default. Neither model establishes
-end-to-end accuracy until separately validated against a completed benchmark.
+relative-least-squares fitter on every recorded CUDA-graph sample per tier, and
+saves the input/source hashes and residuals in `fresh_links/fit.json` (plus
+per-tier `nvlink/` and `rdma/` subdirectories). `fresh_links/cluster_links.json`
+contains the simulator cluster fields `link_bw`, `link_latency`, and
+`collective_links` as 2-D `[nvlink, rdma]` arrays when both tiers are present
+(or scalars when run on a single-tier `hardware.yaml`). Merge those fields into
+a copy of the deployment config; retain the original model, memory, and
+scheduler settings. This alternative has one latency per operation per tier and
+is a different model from the acquisition's shared-latency default. Neither
+model establishes end-to-end accuracy until separately validated against a
+completed benchmark.

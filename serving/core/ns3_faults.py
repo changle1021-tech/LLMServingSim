@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 
 from .logger import get_logger
+from .config_error import ConfigError
 
 _logger = get_logger("ns3_faults")
 
@@ -64,9 +65,9 @@ class FaultInjectionPlan:
 
 
 def check_legacy_faults(ns3_options):
-    """Raise ValueError immediately if legacy v1 ``ns3.faults`` is present."""
+    """Raise ConfigError immediately if legacy v1 ``ns3.faults`` is present."""
     if isinstance(ns3_options, dict) and 'faults' in ns3_options:
-        raise ValueError(LEGACY_FAULTS_ERROR)
+        raise ConfigError(LEGACY_FAULTS_ERROR, path='/ns3/faults')
 
 
 def resolve_fault_injection_config(raw_fi, base_dirs=()):

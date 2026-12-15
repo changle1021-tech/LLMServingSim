@@ -7,6 +7,11 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
 
 ### Added
 
+- Add a congestion-aware analytical backend (`--network-backend analytical-ca`,
+  `--ca-topology`) and congestion-unaware topology selector
+  (`--analytical-topology`), supporting `Switch`, `Ring`, `FullyConnected`, and
+  1-D `TwoTierSwitch` with leading size-1 dimension collapsing. See the
+  [simulator CLI reference](https://llmservingsim.ai/docs/reference/cli-flags#cluster-topology).
 - Record the driver version and each GPU's enforced, default and maximum power
   limit in a bench run's `meta.json` `hardware` facts, read from NVML, so a
   power-capped card is visible beside the latencies it produced. See the

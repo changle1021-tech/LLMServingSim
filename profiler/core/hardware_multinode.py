@@ -486,6 +486,46 @@ def measure_interconnect(npus: int, *, local_mem_bw_gbps: float) -> dict[str, An
 # The file
 # ---------------------------------------------------------------------------
 
+def _tier_link_defaults(inter: dict, *, tier_label: str | None = None) -> dict[str, Any]:
+    """Build scalar link defaults from one measured interconnect record."""
+    colls = "+".join(c.replace("_", "") for c in _COLLECTIVES)
+    prefix = f"{tier_label}: " if tier_label else ""
+    frm = (f"{prefix}{colls} across {inter['npus']} npus, "
+           f"{inter['fit'].get('timing', 'graphed')}")
+    d: dict[str, Any] = {
+        "link_bw": {"value": inter["fit"]["bandwidth_gbps"],
+                    "source": "measured", "unit": "GiB/s", "from": frm},
+        "link_latency": {"value": inter["fit"]["latency_ns"],
+                         "source": "measured", "unit": "ns", "from": frm},
+    }
+    links = {}
+    for operation, fitted in inter.get("collective_fits", {}).items():
+        if "unavailable" in fitted:
+            continue
+        links[operation] = {
+            "link_bw": {"value": fitted["bandwidth_gbps"], "source": "measured",
+                        "unit": "GiB/s", "from": f"{prefix}{operation} across {inter['npus']} npus; "
+                        f"{fitted['timing']}; shared latency fixed"}}
+    if links:
+        d["collective_links"] = links
+    return d
+
+
+def _npu_mem_defaults(spec: dict) -> dict[str, Any]:
+    return {
+        "mem_size": {"value": round(spec["memory_total_gib"]),
+                     "source": "spec", "unit": "GiB"},
+        "mem_bw": {"value": spec["memory_bw_gbps"], "source": "spec", "unit": "GB/s",
+                   "from": "memory_clock x bus_width, checked against the "
+                           "vendor figure"},
+        # Never measured, and every committed config carries 0. It only bites
+        # on the explicitly-modelled memory paths (--prefix-storage KV recall,
+        # PIM, remote memory); a profiled kernel latency already contains the
+        # card's real memory behaviour.
+        "mem_latency": {"value": 0, "source": "assumed"},
+    }
+
+
 def _defaults(spec: dict, inter: dict | None) -> dict[str, Any]:
     """What a cluster config inherits when it omits a key.
 
@@ -505,36 +545,109 @@ def _defaults(spec: dict, inter: dict | None) -> dict[str, Any]:
     """
     d: dict[str, Any] = {}
     if inter:
-        colls = "+".join(c.replace("_", "") for c in _COLLECTIVES)
-        frm = (f"{colls} across {inter['npus']} npus, "
-               f"{inter['fit'].get('timing', 'graphed')}")
-        d["link_bw"] = {"value": inter["fit"]["bandwidth_gbps"],
-                        "source": "measured", "unit": "GiB/s", "from": frm}
-        d["link_latency"] = {"value": inter["fit"]["latency_ns"],
-                             "source": "measured", "unit": "ns", "from": frm}
+        d.update(_tier_link_defaults(inter))
+    d["npu_mem"] = _npu_mem_defaults(spec)
+    return d
+
+
+def _tiered_defaults(spec: dict, tiers: dict[str, dict],
+                     global_inter: dict | None = None) -> dict[str, Any]:
+    """Build defaults for separate intra-node (nvlink) and inter-node (rdma) fits.
+
+    When both ``nvlink`` and ``rdma`` are measured, top-level ``link_bw``,
+    ``link_latency``, and ``collective_links`` emit 2-D ``[nvlink, rdma]``
+    arrays matching ASTRA-Sim's innermost-first ``[intra, inter]`` topology
+    dimensions, while ``defaults.tiers`` retains each tier's scalar defaults.
+    When only one tier is measured, top-level defaults use that tier's scalars.
+    """
+    measured_tiers = {
+        name: record for name, record in tiers.items()
+        if isinstance(record, dict) and "fit" in record
+    }
+    tier_defaults = {
+        name: _tier_link_defaults(record, tier_label=name)
+        for name, record in measured_tiers.items()
+    }
+    if global_inter and "global" not in tier_defaults:
+        tier_defaults["global"] = _tier_link_defaults(global_inter, tier_label="global")
+
+    d: dict[str, Any] = {}
+    if "nvlink" in measured_tiers and "rdma" in measured_tiers:
+        nv = measured_tiers["nvlink"]
+        rd = measured_tiers["rdma"]
+        timing = (nv["fit"].get("timing", "graphed")
+                  if nv["fit"].get("timing") == rd["fit"].get("timing")
+                  else f"nvlink={nv['fit'].get('timing', 'graphed')}, "
+                       f"rdma={rd['fit'].get('timing', 'graphed')}")
+        frm = (f"separate intra-node (nvlink, {nv['npus']} npus) and "
+               f"inter-node (rdma, {rd['npus']} nodes) fits, {timing}")
+        d["link_bw"] = {
+            "value": [nv["fit"]["bandwidth_gbps"], rd["fit"]["bandwidth_gbps"]],
+            "source": "measured",
+            "unit": "GiB/s",
+            "dims": ["nvlink", "rdma"],
+            "from": frm,
+        }
+        d["link_latency"] = {
+            "value": [nv["fit"]["latency_ns"], rd["fit"]["latency_ns"]],
+            "source": "measured",
+            "unit": "ns",
+            "dims": ["nvlink", "rdma"],
+            "from": frm,
+        }
         links = {}
-        for operation, fitted in inter.get("collective_fits", {}).items():
-            if "unavailable" in fitted:
-                continue
-            links[operation] = {
-                "link_bw": {"value": fitted["bandwidth_gbps"], "source": "measured",
-                            "unit": "GiB/s", "from": f"{operation} across {inter['npus']} npus; "
-                            f"{fitted['timing']}; shared latency fixed"}}
+        nv_colls = nv.get("collective_fits", {})
+        rd_colls = rd.get("collective_fits", {})
+        for operation in _COLLECTIVES:
+            nv_fit = nv_colls.get(operation)
+            rd_fit = rd_colls.get(operation)
+            if (isinstance(nv_fit, dict) and "unavailable" not in nv_fit
+                    and isinstance(rd_fit, dict) and "unavailable" not in rd_fit):
+                links[operation] = {
+                    "link_bw": {
+                        "value": [nv_fit["bandwidth_gbps"], rd_fit["bandwidth_gbps"]],
+                        "source": "measured",
+                        "unit": "GiB/s",
+                        "dims": ["nvlink", "rdma"],
+                        "from": (f"{operation}: nvlink ({nv['npus']} npus) and "
+                                 f"rdma ({rd['npus']} nodes); per-tier shared latency fixed"),
+                    }
+                }
         if links:
             d["collective_links"] = links
-    d["npu_mem"] = {
-        "mem_size": {"value": round(spec["memory_total_gib"]),
-                     "source": "spec", "unit": "GiB"},
-        "mem_bw": {"value": spec["memory_bw_gbps"], "source": "spec", "unit": "GB/s",
-                   "from": "memory_clock x bus_width, checked against the "
-                           "vendor figure"},
-        # Never measured, and every committed config carries 0. It only bites
-        # on the explicitly-modelled memory paths (--prefix-storage KV recall,
-        # PIM, remote memory); a profiled kernel latency already contains the
-        # card's real memory behaviour.
-        "mem_latency": {"value": 0, "source": "assumed"},
-    }
+    elif "nvlink" in measured_tiers:
+        d.update(_tier_link_defaults(measured_tiers["nvlink"], tier_label="nvlink"))
+    elif "rdma" in measured_tiers:
+        d.update(_tier_link_defaults(measured_tiers["rdma"], tier_label="rdma"))
+    elif global_inter:
+        d.update(_tier_link_defaults(global_inter))
+
+    if tier_defaults:
+        d["tiers"] = tier_defaults
+    d["npu_mem"] = _npu_mem_defaults(spec)
     return d
+
+
+def cluster_links_from_defaults(defaults: dict[str, Any]) -> dict[str, Any]:
+    """Extract simulator cluster-config link fields from a ``defaults`` block."""
+    out: dict[str, Any] = {}
+    if "link_bw" in defaults and isinstance(defaults["link_bw"], dict):
+        out["link_bw"] = defaults["link_bw"]["value"]
+    if "link_latency" in defaults and isinstance(defaults["link_latency"], dict):
+        out["link_latency"] = defaults["link_latency"]["value"]
+    colls = defaults.get("collective_links")
+    if isinstance(colls, dict) and colls:
+        mapped = {}
+        for operation, settings in colls.items():
+            entry = {}
+            for field in ("link_bw", "link_latency"):
+                if isinstance(settings.get(field), dict) and "value" in settings[field]:
+                    entry[field] = settings[field]["value"]
+            if entry:
+                mapped[operation] = entry
+        if mapped:
+            out["collective_links"] = mapped
+    return out
 
 
 def write_hardware_yaml(path: Path, hardware: str, spec: dict,
@@ -567,6 +680,51 @@ def write_hardware_yaml(path: Path, hardware: str, spec: dict,
         yaml.safe_dump(doc, f, sort_keys=False, default_flow_style=False,
                        width=88)
     return path
+
+
+def write_tiered_hardware_yaml(path: Path, hardware: str, spec: dict,
+                               tiers: dict[str, dict],
+                               global_inter: dict | None = None) -> tuple[Path, dict[str, Any]]:
+    """Write multi-node ``hardware.yaml`` with separate per-tier interconnect fits."""
+    import yaml
+
+    measured_tiers = {
+        name: record for name, record in tiers.items()
+        if isinstance(record, dict) and "fit" in record
+    }
+    if global_inter is not None:
+        primary_inter = global_inter
+    elif len(measured_tiers) == 1:
+        primary_inter = next(iter(measured_tiers.values()))
+    else:
+        primary_inter = None
+
+    measured: dict[str, Any] = {
+        "at": _dt(),
+        "interconnect": primary_inter,
+        "interconnect_tiers": tiers,
+    }
+    if primary_inter is None and measured_tiers:
+        measured["interconnect_note"] = (
+            "Measured separately per tier in measured.interconnect_tiers "
+            f"({', '.join(measured_tiers)}). Pass --tiers nvlink rdma global "
+            "to also measure the combined multi-node group."
+        )
+
+    defaults = _tiered_defaults(spec, tiers, global_inter=global_inter)
+    doc = {
+        "hardware": hardware,
+        "written_by": "python -m profiler.hardware_multinode",
+        "written_at": _dt(),
+        "spec": spec,
+        "measured": measured,
+        "defaults": defaults,
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w") as f:
+        yaml.safe_dump(doc, f, sort_keys=False, default_flow_style=False,
+                       width=88)
+    return path, doc
 
 
 def run_hardware(hardware: str, out_root: Path, npus: int = 2) -> tuple[Path, bool]:
