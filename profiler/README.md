@@ -93,7 +93,8 @@ profiler/                          Python package: python -m profiler
 ├── perf/                          hardware/model/variant profile bundles
 ├── v0/                            archived profiler, not current simulator inputs
 ├── profile.sh                     editable single-model template
-└── profile-all.sh                 explicit multi-model campaign template
+├── profile-all.sh                 explicit multi-model campaign template
+└── collect-hardware.py            one-command per-GPU collection, skips failing models
 ```
 
 The simulator also imports the shared stack, catalog, attention, skew and MoE
@@ -645,6 +646,26 @@ arbitrary per-job CLI options go in the entry's extra flags.
 To change the model list or deployment degrees, edit the `JOBS=( ... )` array at the top
 of the script. This file is meant to be copied or tweaked in-place,
 not treated as a stable CLI.
+
+### One-command GPU collection: `profiler/collect-hardware.py`
+
+Runs the whole operator collection for one GPU type: the NCCL hardware
+measurement (when two GPUs are visible and `hardware.yaml` is missing), then
+every model in priority order, DeepSeek first. Each model runs in its own
+process group; on an error, OOM or `--timeout-hours` expiry the leftovers are
+killed and the script moves on to the next model. Re-running resumes.
+
+```bash
+python profiler/collect-hardware.py --hardware H100            # all models
+python profiler/collect-hardware.py --hardware H100 --only deepseek
+python profiler/collect-hardware.py --hardware H100 --list     # priority order
+python profiler/collect-hardware.py --hardware H100 --dry-run -- --gpu-memory-utilization 0.85
+```
+
+Logs and `summary.json` land in `outputs/profile_collect/<hw>/<timestamp>/`;
+the exit code is non-zero if any model failed. Arguments after `--` are appended
+to every `profile` command. Edit `MODELS` at the top of the script to change the
+list or per-model flags.
 
 ## Measurement behavior
 
