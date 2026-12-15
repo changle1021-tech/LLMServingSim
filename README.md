@@ -15,10 +15,11 @@ A Unified Simulator for Heterogeneous and Disaggregated LLM Serving Infrastructu
 
 ## Latest News
 
-- **DeepSeek-V4.1 Flash** simulation supports [runtime KV page allocation and agentic workloads](https://llmservingsim.ai/docs/simulator/request-lifecycle#deepseek-v41-flash-kv-pool-capacity).
+- **ns-3 packet-network backend & WebUI (`Sunrise`)** — supports multi-tier RDMA/NVLink topologies, v2 run-time link fault injection (`ns3.fault_injection`), passive collective/subflow tracing, a congestion-aware analytical backend (`--network-backend analytical-ca`), and the interactive WebUI studio (`webui/`).
+- **DeepSeek-V4.1 Flash & GLM-5.3-Flash** simulation supports [runtime KV page allocation and agentic workloads](https://llmservingsim.ai/docs/simulator/request-lifecycle#deepseek-v41-flash-kv-pool-capacity), CXL/CPU prefix pooling, PIM decode attention offload, P/D KV transfers, MTP drafters, and synthetic H100 profiles.
 
 - **[In progress]** Porting the **entire simulator to Rust**, including an **in-house network backend** replacing ASTRA-Sim, for faster simulation, improved communication-model accuracy, and broader network topology support.
-- **[In progress]** Expanding **end-to-end validation** for existing model catalogs — DeepSeek, GLM (including the text-only GLM-5.3-Flash path with recurrent-state prefix reuse), Kimi, MiniMax, Qwen3.8, and more. No GLM-5.3-Flash profile bundle or accuracy result is published.
+- **[In progress]** Expanding **end-to-end validation** for existing model catalogs — DeepSeek, GLM, Kimi, MiniMax, Qwen3.8, and more.
 - [2026/10] **vLLM 0.31.0 / CUDA 13 update** — **~7x faster end-to-end profiling**, Kimi-K3 model catalog, bug fixes, and improved Llama/Qwen accuracy with refreshed profiles and benchmarks. ([#77](https://github.com/casys-kaist/LLMServingSim/pull/77))
 - [2026/10] **vLLM 0.28.0 compatibility update** — added DeepSeek, GLM, MiniMax, and Qwen hybrid-model catalogs, fixed bugs, and improved simulation accuracy, validated against the RTXPRO6000 Llama and Qwen benchmark examples. ([#76](https://github.com/casys-kaist/LLMServingSim/pull/76))
 - [2026/08] Simulation is **~11x faster** with byte-identical results — the four `bench/examples` runs go 16m 40s → 1m 26s. ([#67](https://github.com/casys-kaist/LLMServingSim/pull/67))
@@ -30,23 +31,38 @@ validation scope and upgrade requirements, alongside earlier release notes.
 
 ## About
 
-LLMServingSim is a cycle-level simulator for LLM serving infrastructure. It pairs a Python frontend that mirrors vLLM's continuous-batching scheduler with the ASTRA-Sim C++ analytical network backend, and drives both from per-hardware latency data captured by a vLLM-based layerwise profiler. The result is a unified environment for studying heterogeneous accelerators, disaggregated memory tiers (CPU / CXL / PIM), MoE routing, speculative decoding, and multi-instance parallelism (TP / PP / EP / DP) end-to-end — across dense, MoE, sparse-attention and hybrid linear-attention model families.
+LLMServingSim is a cycle-level simulator for LLM serving infrastructure. It pairs a Python frontend that mirrors vLLM's continuous-batching scheduler with ASTRA-Sim C++ analytical (congestion-unaware and congestion-aware) and ns-3 packet-level network backends, and drives both from per-hardware latency data captured by a vLLM-based layerwise profiler. The result is a unified environment for studying heterogeneous accelerators, disaggregated memory tiers (CPU / CXL / PIM), MoE routing, speculative decoding, and multi-instance parallelism (TP / PP / EP / DP) end-to-end — across dense, MoE, sparse-attention and hybrid linear-attention model families.
 
 ## Getting Started
 
 ```bash
-git clone --recurse-submodules https://github.com/casys-kaist/LLMServingSim.git
+git clone --recurse-submodules -b Sunrise git@gitlab.sunrise-ai.com:changle/LLMServingSim.git
 cd LLMServingSim
-./scripts/docker-sim.sh           # launch the simulator container
-./scripts/compile.sh              # build ASTRA-Sim + Chakra
-./serving/run.sh                  # run the example simulations
+./scripts/docker-sim.sh             # launch the simulator container
+./scripts/compile.sh --backend all  # build Chakra + analytical & ns-3 backends
+./serving/run.sh                    # run the example simulations
+```
+
+The four customized repositories (`LLMServingSim`, `astra-sim`, `chakra`, and
+`ns-3`) are hosted on `gitlab.sunrise-ai.com:changle/` and pinned to their
+`Sunrise` branches via `.gitmodules`; unmodified upstream and third-party
+submodules remain pointed at their original GitHub repositories.
+Use `--backend analytical` (default) or `--backend ns3` in
+`./scripts/compile.sh` to build a single backend, or launch the interactive
+simulation studio with `python3 -m webui` (see [webui/README.md](webui/README.md)).
+
+For existing clones, synchronize submodules and rebuild after pulling:
+
+```bash
+git pull origin Sunrise
+git submodule sync --recursive
+git submodule update --init --recursive
+./scripts/compile.sh --backend all
 ```
 
 For installation, configuration, and examples, see the
-[documentation](https://llmservingsim.ai/docs/getting-started/overview).
-Existing users should follow the
-[update instructions](https://llmservingsim.ai/docs/contributor/pr-workflow#publishing-submodule-changes)
-to synchronize submodules and rebuild ASTRA-Sim and Chakra.
+[documentation](https://llmservingsim.ai/docs/getting-started/overview) and
+[contributor update instructions](https://llmservingsim.ai/docs/contributor/pr-workflow#publishing-submodule-changes).
 
 Simulation and comparison against recorded benchmarks are **CPU-only**.
 GPU profiling and new benchmarks target **vLLM 0.31.0 / CUDA 13**.
