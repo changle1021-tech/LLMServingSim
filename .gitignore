@@ -1,5 +1,10 @@
 # Ignore env file
 env/
+.venv/
+.venv-sim/
+.sim-env/
+.sim-mamba/
+.sim-cache/
 
 # Ignore python cache
 *.pyc

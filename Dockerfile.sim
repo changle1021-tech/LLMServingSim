@@ -1,0 +1,55 @@
+# Pre-built LLMServingSim simulator image (Python 3.10 + Chakra + ASTRA-Sim analytical & ns-3).
+#
+# Build once (or in CI and push to your container registry):
+#   docker build -f Dockerfile.sim -t llmservingsim:sim .
+#
+# Run directly with zero compilation:
+#   docker run -it --rm -p 127.0.0.1:8765:8765 llmservingsim:sim
+#
+# Or launch with a host repo bind-mount (reuses prebuilt binaries automatically):
+#   SIM_IMAGE=llmservingsim:sim SIM_WEBUI_PORT=8765 ./scripts/docker-sim.sh
+
+FROM astrasim/tutorial-micro2024
+
+ARG BUILD_BACKEND=all
+ARG BUILD_JOBS=4
+
+WORKDIR /app/LLMServingSim
+
+# Install pinned simulator Python dependencies first for layer caching.
+RUN pip3 install --no-cache-dir \
+    pyyaml pyinstrument rich \
+    pandas==1.5.3 numpy==1.23.5 scipy==1.10.1 matplotlib==3.5.3 \
+    fastapi uvicorn
+
+# Copy repository (filtered by .dockerignore) and compile Chakra + backends.
+COPY . /app/LLMServingSim
+
+RUN ./scripts/compile.sh --backend "${BUILD_BACKEND}" --jobs "${BUILD_JOBS}" && \
+    mkdir -p /opt/llmsim-prebuilt/analytical \
+             /opt/llmsim-prebuilt/ns3/scratch \
+             /opt/llmsim-prebuilt/ns3/lib && \
+    if [ -x astra-sim/build/astra_analytical/build/bin/AstraSim_Analytical_Congestion_Unaware ]; then \
+      cp -a astra-sim/build/astra_analytical/build/bin/AstraSim_Analytical_Congestion_Unaware \
+        /opt/llmsim-prebuilt/analytical/; \
+    fi && \
+    if [ -x astra-sim/build/astra_analytical/build/bin/AstraSim_Analytical_Congestion_Aware ]; then \
+      cp -a astra-sim/build/astra_analytical/build/bin/AstraSim_Analytical_Congestion_Aware \
+        /opt/llmsim-prebuilt/analytical/; \
+    fi && \
+    if [ -x astra-sim/extern/network_backend/ns-3/build/scratch/ns3.42-AstraSimNetwork-optimized ]; then \
+      cp -a astra-sim/extern/network_backend/ns-3/build/scratch/ns3.42-AstraSimNetwork-optimized \
+        /opt/llmsim-prebuilt/ns3/scratch/ && \
+      cp -a astra-sim/extern/network_backend/ns-3/build/lib/libns3.42-*.so* \
+        /opt/llmsim-prebuilt/ns3/lib/; \
+    fi && \
+    rm -rf astra-sim/build/astra_analytical/build/CMakeFiles \
+           astra-sim/build/astra_analytical/build/AstraSim/CMakeFiles \
+           astra-sim/build/astra_analytical/build/Analytical/CMakeFiles \
+           astra-sim/build/astra_analytical/build/AstraSim_Analytical/CMakeFiles \
+           astra-sim/extern/network_backend/ns-3/cmake-cache && \
+    mkdir -p /app/LLMServingSim/outputs && \
+    python3 -c 'from chakra.src.converter.llm_converter import LLMConverter; print("Prebuilt LLMServingSim image ready.")'
+
+ENV LLMSIM_PREBUILT=1
+CMD ["bash"]

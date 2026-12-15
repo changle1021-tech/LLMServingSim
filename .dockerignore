@@ -1,0 +1,45 @@
+# Git & IDE / agent caches
+.git
+**/.git
+.claude
+.codex
+.cursor
+.copilot
+.aider*
+.continue
+
+# Local virtualenvs and Python caches
+env/
+.venv/
+.venv-sim/
+.sim-env/
+.sim-mamba/
+.sim-cache/
+**/__pycache__/
+**/*.pyc
+**/*.pyo
+**/*.joblib
+**/*.pkl
+
+# Local run outputs and scratch artifacts
+outputs/
+results/
+bench/results/
+webui_runs/
+astra-sim/inputs/runs/
+**/*.et
+**/*.log
+**/fct.txt
+**/mix.tr
+**/trace.txt
+
+# Docs build artifacts (not needed inside simulator image)
+docs/node_modules/
+docs/build/
+
+# Host C++ build artifacts (always compile fresh inside the image)
+astra-sim/build/astra_analytical/build/
+astra-sim/extern/network_backend/ns-3/build/
+astra-sim/extern/network_backend/ns-3/cmake-cache/
+astra-sim/extern/graph_frontend/chakra/schema/protobuf/et_def.pb.cc
+astra-sim/extern/graph_frontend/chakra/schema/protobuf/et_def.pb.h

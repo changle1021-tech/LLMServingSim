@@ -9,9 +9,11 @@ live with their module.
 | File | Purpose |
 | --- | --- |
 | `docker-vllm.sh`  | Launch the vLLM CUDA 13 container (profiler + bench + workloads.generators). Mounts the repo as `/workspace`, pins vLLM 0.31.0, installs `datasets`, `matplotlib`, `pandas` and Torch's pinned NCCL dependency, and applies `scripts/patches/`. |
-| `docker-sim.sh`   | Launch the simulator Docker container (ASTRA-Sim + sim Python deps). |
+| `docker-sim.sh`   | Launch the simulator Docker container (ASTRA-Sim + sim Python deps). Runs `sim-container-init.sh` on start to prepare Chakra and backends. |
+| `sim-container-init.sh` | Container bootstrap script called by `docker-sim.sh` to install missing Python deps, Chakra, and C++ backends. |
+| `setup-sim.sh`    | Bare-metal simulator setup: creates a project-local `conda-forge` toolchain and Python 3.10 environment under `.sim-env/`, installs dependencies, runs `compile.sh`, and verifies build artifacts. |
 | `install-vllm.sh` | Bare-metal vLLM 0.31.0 install into the repository's Python 3.12 `.venv`. Uses uv's `cu130` PyTorch backend, installs the same extras and NCCL pin, then applies the same source patches as Docker. |
-| `compile.sh`      | Build ASTRA-Sim's analytical backend and install the Chakra trace converter. Rerun it after any change under `astra-sim/`, including `llm_converter.py`, which is installed into site-packages rather than imported from the tree. |
+| `compile.sh`      | Install the Chakra trace converter and build ASTRA-Sim backends (`analytical`, `ns3`, or `all`). Rerun after any change under `astra-sim/`, including `llm_converter.py`. |
 | `monitor_run.py` | Run one command with process-tree RSS, host-memory, swap-growth and timeout guards; write CSV telemetry and a JSON completion summary. Optional GPU telemetry targets one explicit physical UUID. |
 | `ns3-network-plots.py` | Read retained ns-3 network monitor CSVs and generate offline interactive port-throughput, utilization and configured-QP-rate charts. Uses the Python standard library. See the [monitoring guide](../docs/docs/simulator/ns3-backend.md#network-monitoring). |
 | `ns3-dashboard.py` | Generate one offline interactive HTML dashboard with communication, configuration and packet-trace charts from an ns-3 run. Optional NumPy acceleration with a standard-library fallback. |
