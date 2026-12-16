@@ -206,9 +206,11 @@ ls -l \
 # 可通过 VLLM_GPUS 指定 GPU，访问受限模型时可先 export HF_TOKEN=...
 VLLM_GPUS='"device=0,1"' ./scripts/docker-vllm.sh
 
-# 方式 2：宿主机裸机安装（基于 uv 创建 Python 3.12 .venv）
+# 方式 2：宿主机裸机安装（基于 uv 创建 Python 3.14 .venv）
 ./scripts/install-vllm.sh
 ```
+
+裸机安装会配对 vLLM 和 PyTorch 的 CUDA 构建。版本选项见 [GPU 环境安装指南](docs/docs/getting-started/installation/vllm.mdx)。
 
 ---
 

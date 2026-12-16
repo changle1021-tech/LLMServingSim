@@ -111,8 +111,9 @@ Run `bench/bench.sh` after entering the vLLM container or activating the venv;
 the benchmark template uses the current environment's `python3` and does not
 launch Docker or activate an environment itself.
 
-The installer requires a uv version supporting `--torch-backend cu132` (or the
-selected `TORCH_BACKEND`) and a compatible NVIDIA driver. Docker remains the
+The installer selects the versioned vLLM wheel index for `TORCH_BACKEND`.
+CUDA 13.2 uses uv's `--torch-backend cu132`; `TORCH_BACKEND=cu130` uses the
+matching PyPI PyTorch packages. Use a compatible NVIDIA driver. Docker remains the
 reference environment; a successful dependency installation does not establish
 model/backend acquisition coverage.
 

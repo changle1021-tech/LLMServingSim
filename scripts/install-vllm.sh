@@ -19,6 +19,14 @@ cd "$REPO_ROOT"
 # TORCH_BACKEND if your bare-metal host uses a different CUDA/Python stack.
 PYTHON_VERSION="${PYTHON_VERSION:-3.14}"
 TORCH_BACKEND="${TORCH_BACKEND:-cu132}"
+VLLM_VERSION=0.35.0
+
+torch_index=(--torch-backend "$TORCH_BACKEND")
+if [[ "$TORCH_BACKEND" == cu130 ]]; then
+  # The PyPI CUDA 13.0 distributions provide the torch and torchaudio
+  # versions required together by vLLM 0.35.0.
+  torch_index=()
+fi
 
 uv venv --python "$PYTHON_VERSION" .venv
 
@@ -27,11 +35,12 @@ uv venv --python "$PYTHON_VERSION" .venv
 # (profiler.core.skew + fit_alpha). pandas arrives transitively with
 # datasets today, but naming it keeps a datasets release that drops the
 # dependency from silently breaking the skew sweep.
-# Resolve in one transaction, explicitly targeting this interpreter and the
-# selected CUDA PyTorch backend without pinning stale cu130 NCCL versions.
+# Select the release wheel from the same CUDA variant as PyTorch. Selecting
+# only the PyTorch backend would leave vLLM on PyPI's default cu130 wheel.
 VLLM_USE_PRECOMPILED=1 uv pip install --python .venv/bin/python \
-  --torch-backend "$TORCH_BACKEND" --verbose --no-build-isolation \
-  vllm==0.35.0 datasets matplotlib pandas
+  --extra-index-url "https://wheels.vllm.ai/${VLLM_VERSION}/${TORCH_BACKEND}/" \
+  "${torch_index[@]}" --verbose --no-build-isolation \
+  "vllm==${VLLM_VERSION}" datasets matplotlib pandas
 
 # Match the container's namespace fix and inert-by-default observers.
 for patch in "$SCRIPT_DIR"/patches/*.py; do

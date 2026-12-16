@@ -242,8 +242,8 @@ def initialize_dummy_cache(runner, batch):
     """Initialize only assigned physical pages; keep null/unassigned pages intact."""
     import torch
     from vllm.model_executor.model_loader.weight_utils import initialize_single_dummy_weight
-    from vllm.v1.kv_cache_interface import AttentionSpec, KVQuantMode, MambaSpec, UniformTypeKVCacheSpecs
-    from .cache_pages import assigned_group_spans, select_pages
+    from vllm.v1.kv_cache_interface import AttentionSpec, KVQuantMode, MambaSpec
+    from .cache_pages import assigned_group_spans, group_layer_specs, select_pages
     requests = batch.scheduled_new_reqs
     if not requests:
         return
@@ -255,10 +255,7 @@ def initialize_dummy_cache(runner, batch):
     views, seen = [], set()
     for index, group in enumerate(config.kv_cache_groups):
         first, count = spans[index]
-        for name in group.layer_names:
-            spec = group.kv_cache_spec
-            if isinstance(spec, UniformTypeKVCacheSpecs):
-                spec = spec.kv_cache_specs[name]
+        for name, spec in group_layer_specs(group).items():
             layer = context[name]
             if isinstance(spec, MambaSpec):
                 selected = []

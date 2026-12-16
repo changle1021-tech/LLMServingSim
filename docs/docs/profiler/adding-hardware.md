@@ -165,6 +165,12 @@ another image requires its own model/backend compatibility and acquisition
 checks. This upgrade does not remeasure existing bundles. See
 [vLLM installation](../getting-started/installation/vllm) for environment setup.
 
+For Llama, the profiler selects the RoPE layout from live CUDA measurements.
+The Transformers layout requires separate shared cos/sin preparation and
+per-decoder Q/K rotation, along with decoder and final normalization.
+Layout discovery needs at least five sequences, a model length of at least
+258 and a batched token budget of at least 68.
+
 ### 2. Edit `profile.sh`
 
 ```bash

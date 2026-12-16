@@ -118,6 +118,9 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
 
 ### Fixed
 
+- Restore Llama profiling on vLLM 0.35.0, including decoder and final
+  normalization and both scopes of the Transformers RoPE path. Bare-metal
+  installation selects matching vLLM and PyTorch CUDA builds.
 - Count each P/D request's first output token, generated on the prefill
   instance, in the generated-token totals. Requests with a single output token
   now finish there instead of transferring KV and running an empty decode step

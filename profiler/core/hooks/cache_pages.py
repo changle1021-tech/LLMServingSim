@@ -40,27 +40,44 @@ def effective_mamba_cache_mode(cache_config) -> str:
     return 'align' if getattr(cache_config, 'enable_prefix_caching', False) else 'none'
 
 
+def group_layer_specs(group):
+    """Return the installed vLLM group's cache spec for each local layer."""
+    if hasattr(group, 'kv_cache_specs'):
+        return group.kv_cache_specs
+    spec = group.kv_cache_spec
+    if hasattr(spec, 'kv_cache_specs'):
+        return spec.kv_cache_specs
+    return dict.fromkeys(group.layer_names, spec)
+
+
 def allocate_shot_blocks(shot, runner):
-    """Use installed generic cache specs; no model-family or version branch."""
-    from vllm.v1.kv_cache_interface import (
-        CircularBufferSpec, MambaSpec, UniformTypeKVCacheSpecs,
-    )
+    """Size synthetic block tables with the installed cache manager policy."""
     from vllm.v1 import kv_cache_interface
-    fixed_specs = (CircularBufferSpec,)
-    tail_spec = getattr(kv_cache_interface, 'KpoolTailSpec', None)
-    if tail_spec is not None:
-        fixed_specs += (tail_spec,)
+    from vllm.v1.kv_cache_interface import MambaSpec
+
+    fixed_specs = tuple(
+        spec for name in ('CircularBufferSpec', 'KpoolTailSpec')
+        if (spec := getattr(kv_cache_interface, name, None)) is not None
+    )
     cache = runner.kv_cache_config
     counts = []
     for group in cache.kv_cache_groups:
-        group_spec = group.kv_cache_spec
-        specs = (list(group_spec.kv_cache_specs.values())
-                 if isinstance(group_spec, UniformTypeKVCacheSpecs) else [group_spec])
+        specs = tuple(group_layer_specs(group).values())
+        if getattr(group, 'host_resident', False):
+            raise ValueError('Synthetic profiling requires device-resident cache groups')
+        group_size = getattr(group, 'max_num_blocks_per_req', None)
+        if group_size is not None and any(isinstance(spec, MambaSpec) for spec in specs):
+            mode = effective_mamba_cache_mode(runner.vllm_config.cache_config)
+            if mode != 'none':
+                raise ValueError(f'Unsupported synthetic Mamba state cache mode: {mode}')
         per_request = []
         for new_tokens, history in shot.requests:
             if (type(new_tokens) is not int or type(history) is not int
                     or new_tokens < 1 or history < 0):
                 raise ValueError('Invalid synthetic request geometry')
+            if group_size is not None:
+                per_request.append(group_size(runner.vllm_config, new_tokens + history))
+                continue
             needs = []
             for spec in specs:
                 size = int(spec.block_size)

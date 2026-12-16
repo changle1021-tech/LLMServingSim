@@ -36,6 +36,8 @@ TP1 emits no reduction. See [parallelism mechanics](../docs/docs/simulator/paral
 Trace generation validates runtime-selected component layouts per TP before
 expanding and caching their immutable block sequences. Pending/incompatible tables
 are refused; historical unmarked tables retain their original decomposition.
+The Transformers Llama layout places shared RoPE preparation in the prologue
+and Q/K rotation in the repeated decoder block.
 Packed GDN sizing follows its operator boundary, with persistent state accounted
 separately. Declared row-output reductions include Qwen's `gdn_out_proj`; unsupported
 attention-wide sequence-parallel deployments fail before trace emission.

@@ -273,6 +273,10 @@ shots exist, not just the numbers in them.
 
 ## Quick start
 
+Llama profiling selects the RoPE layout from observed CUDA work. The
+Transformers layout measures shared cos/sin preparation, per-layer Q/K
+rotation, and both normalization scopes before accepting the dense table.
+
 ### 1. Launch the Docker container
 
 ```bash

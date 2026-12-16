@@ -872,6 +872,14 @@ def replicate_tp_stable(
     stable_seq = {
         name for name, e in arch.catalog.per_sequence.items() if e.tp_stable
     }
+    # Layout members are measured and validated separately at each TP degree.
+    stable_dense.difference_update(
+        name
+        for group in arch.component_layouts.values()
+        for variant in group.variants.values()
+        for observed in variant.observed.values()
+        for name in observed
+    )
 
     for tp in tp_degrees:
         if tp == 1:

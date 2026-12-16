@@ -144,8 +144,6 @@ def _profile_engine_overrides(args: ProfileArgs) -> dict[str, Any]:
         out["block_size"] = args.block_size
     if args.gpu_memory_utilization is not None:
         out["gpu_memory_utilization"] = args.gpu_memory_utilization
-    if args.enable_extensible_kv_cache is not None:
-        out["enable_extensible_kv_cache"] = args.enable_extensible_kv_cache
     if args.max_model_len is not None:
         out["max_model_len"] = args.max_model_len
     if args.hf_overrides is not None:

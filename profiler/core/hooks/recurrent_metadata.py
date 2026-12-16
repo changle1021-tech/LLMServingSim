@@ -185,17 +185,14 @@ def verify_final_state(metadata, expected, geometry_rows):
 class RecurrentMetadataGuard:
     """Untimed builder/update provenance and per-layer final metadata checks."""
     def __init__(self, runner, shot):
-        from vllm.v1.kv_cache_interface import MambaSpec, UniformTypeKVCacheSpecs
-        from .cache_pages import allocate_shot_blocks, effective_mamba_cache_mode
+        from vllm.v1.kv_cache_interface import MambaSpec
+        from .cache_pages import allocate_shot_blocks, effective_mamba_cache_mode, group_layer_specs
         self.runner, self.shot = runner, shot
         self.layer_group, self.group_records = {}, {}
         self.provenance, self.checked, self.patched = {}, set(), []
         allocation = allocate_shot_blocks(shot, runner)
         for index, group in enumerate(runner.kv_cache_config.kv_cache_groups):
-            specs = (group.kv_cache_spec.kv_cache_specs if
-                     isinstance(group.kv_cache_spec, UniformTypeKVCacheSpecs) else
-                     {name: group.kv_cache_spec for name in group.layer_names})
-            for name, spec in specs.items():
+            for name, spec in group_layer_specs(group).items():
                 if isinstance(spec, MambaSpec):
                     self.layer_group[name] = index
                     self.group_records[index] = [RequestState(q, h, tuple(ids[index]))

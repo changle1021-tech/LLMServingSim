@@ -141,9 +141,10 @@ This:
 
 - Creates the repository's `.venv` with Python 3.14 by default (matching the
   official vLLM 0.35.0 container; override with `PYTHON_VERSION=3.12` if needed)
-- Installs `vllm==0.35.0` and requests CUDA 13.2 PyTorch packages with
-  `--torch-backend cu132` (override with `TORCH_BACKEND`); use a uv version
-  that supports this option
+- Installs the CUDA 13.2 wheel for `vllm==0.35.0` from the versioned vLLM
+  index and matches it with PyTorch using `--torch-backend cu132`.
+  `TORCH_BACKEND=cu130` selects the CUDA 13.0 vLLM index and the matching
+  PyTorch packages from PyPI.
 - Resolves `datasets`, `matplotlib`, and `pandas` in the same installation
   transaction without pinning stale cu130 NCCL versions
 - Applies the same namespace fix and inert-by-default observers as Docker

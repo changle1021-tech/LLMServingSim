@@ -133,8 +133,9 @@ def test_effective_mamba_cache_mode_v031_and_v035():
     ) == "none"
 
 
-def test_allocate_shot_blocks_and_recurrent_guard_without_mamba_cache_mode(monkeypatch):
-    from profiler.core.hooks.batch import Shot
+@pytest.mark.parametrize("native_group", [False, True], ids=["legacy-group", "vllm-0.35-group"])
+def test_allocate_shot_blocks_and_recurrent_guard_without_mamba_cache_mode(monkeypatch, native_group):
+    from profiler.core.hooks.batch import Shot, _kv_group_block_sizes
     from profiler.core.hooks.cache_pages import allocate_shot_blocks
     from profiler.core.hooks.recurrent_metadata import RecurrentMetadataGuard
 
@@ -151,9 +152,10 @@ def test_allocate_shot_blocks_and_recurrent_guard_without_mamba_cache_mode(monke
             self.num_speculative_blocks = num_speculative_blocks
 
     kv_mod = ModuleType("vllm.v1.kv_cache_interface")
-    kv_mod.CircularBufferSpec = FakeCircularBufferSpec
     kv_mod.MambaSpec = FakeMambaSpec
-    kv_mod.UniformTypeKVCacheSpecs = FakeUniformTypeKVCacheSpecs
+    if not native_group:
+        kv_mod.CircularBufferSpec = FakeCircularBufferSpec
+        kv_mod.UniformTypeKVCacheSpecs = FakeUniformTypeKVCacheSpecs
     v1_mod = ModuleType("vllm.v1")
     v1_mod.kv_cache_interface = kv_mod
     vllm_mod = ModuleType("vllm")
@@ -163,8 +165,18 @@ def test_allocate_shot_blocks_and_recurrent_guard_without_mamba_cache_mode(monke
     monkeypatch.setitem(sys.modules, "vllm.v1", v1_mod)
     monkeypatch.setitem(sys.modules, "vllm.v1.kv_cache_interface", kv_mod)
 
-    spec = FakeMambaSpec(block_size=64, num_speculative_blocks=1)
-    group = SimpleNamespace(kv_cache_spec=spec, layer_names=["model.layers.0.linear_attn"])
+    layer = "model.layers.0.linear_attn"
+    if native_group:
+        spec = FakeMambaSpec(block_size=64)
+        del spec.num_speculative_blocks
+        group = SimpleNamespace(
+            kv_cache_specs={layer: spec},
+            block_size=64,
+            max_num_blocks_per_req=lambda config, max_len: 2,
+        )
+    else:
+        spec = FakeMambaSpec(block_size=64, num_speculative_blocks=1)
+        group = SimpleNamespace(kv_cache_spec=spec, layer_names=[layer])
     kv_cache_config = SimpleNamespace(kv_cache_groups=[group], num_blocks=32)
 
     # Prefix caching off (standard profiler boot on vLLM 0.35): allocates 1 + spec blocks.
@@ -173,10 +185,11 @@ def test_allocate_shot_blocks_and_recurrent_guard_without_mamba_cache_mode(monke
         vllm_config=SimpleNamespace(cache_config=SimpleNamespace(enable_prefix_caching=False)),
     )
     shot = Shot.linear_attention(prefill_tokens=128, n_decode=2)
+    assert _kv_group_block_sizes(runner_off) == [64]
     alloc = allocate_shot_blocks(shot, runner_off)
     assert [len(req[0]) for req in alloc] == [2, 2, 2]
     guard = RecurrentMetadataGuard(runner_off, shot)
-    assert list(guard.layer_group) == ["model.layers.0.linear_attn"]
+    assert list(guard.layer_group) == [layer]
 
     # Prefix caching on on vLLM 0.35: fails closed as align mode.
     runner_on = SimpleNamespace(
@@ -187,6 +200,34 @@ def test_allocate_shot_blocks_and_recurrent_guard_without_mamba_cache_mode(monke
         allocate_shot_blocks(shot, runner_on)
     with pytest.raises(ValueError, match="Unsupported synthetic Mamba state cache mode: align"):
         RecurrentMetadataGuard(runner_on, shot)
+
+
+def test_verify_builder_outputs_accepts_positional_metadata(monkeypatch):
+    from profiler.core.hooks import skew_measurement
+
+    metadata = object()
+    requests = ((8, 0),)
+    checked = []
+    monkeypatch.setattr(
+        skew_measurement, "_verify_request_geometry",
+        lambda common, shot: checked.append((common, shot)),
+    )
+
+    class Builder:
+        def build(self, common_prefix_len, common_attn_metadata):
+            assert common_prefix_len == 0
+            assert common_attn_metadata is metadata
+            return object()
+
+    builder = Builder()
+    group = SimpleNamespace(layer_names=["attention"], metadata_builders=[builder])
+    runner = SimpleNamespace(attn_groups=[[group]])
+    with skew_measurement._verified_builder_outputs(runner, requests, set()) as outputs:
+        positional = builder.build(0, metadata)
+        keyword = builder.build(common_prefix_len=0, common_attn_metadata=metadata)
+        assert outputs == {id(positional): positional, id(keyword): keyword}
+    assert checked == [(metadata, requests), (metadata, requests)]
+    assert "build" not in vars(builder)
 
 
 def test_v41_child_does_not_force_removed_mrv1():

@@ -61,6 +61,7 @@ LLMServingSim/
 - **Per-layer stack resolution**: `profiler/core/stack.py` resolves per-layer block composition from the checkpoint config and is imported by both `profiler/` and `serving/`. Never resolve per-layer properties (e.g., dense vs MoE) once per model.
 - **CPU-safe shared helpers**: `profiler/core/stack.py`, `catalog_path.py`, `profiler/models/*.yaml`, `profiler/perf/`, and attention/skew/MoE contract helpers are direct simulator inputs and must remain importable on CPU without vLLM/GPU dependencies.
 - **Live profile trees & non-overlap**: write catalogs from live profile dumps (not vLLM source alone). Kineto CUDA activities supply latency; CPU ops establish launch ownership only. Reject overlapping CUDA activity across canonical bindings (e.g., exclude bound sub-modules from `*_glue` wildcards).
+- **Llama RoPE**: select the component layout from live profile scopes. The Transformers backend records shared cos/sin preparation in the prologue and the Q/K rotation in each decoder layer. Measure layout members at each TP degree.
 - **Single-GPU TP emulation**: profiler boots with `tensor_parallel_size=1` and emulates per-rank shapes via `hf_overrides` (preserving native `head_dim` and sharding `dense_intermediate_size`). Collective timings come from ASTRA-Sim.
 - **Model configs (`configs/model/{org}/{model}.json`)**: retain the native wrapper structure expected by the checkpoint's HF config class (`get_source_config` vs flattened deep-copied `get_config`). Do not flatten/prune families by analogy.
 
