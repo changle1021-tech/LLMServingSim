@@ -26,9 +26,9 @@ set -euo pipefail
 # MODEL="meta-llama/Llama-3.1-8B"
 MODEL="Qwen/Qwen3-32B"
 
-# GPU identifier used as an output folder name under ``perf/``.
-# Free-form — pick something meaningful for your hardware.
-HARDWARE="RTXPRO6000"
+# Set the free-form output label here or supply HARDWARE in the environment.
+# HARDWARE="my_gpu"
+: "${HARDWARE:?Set HARDWARE to the output label under profiler/perf}"
 
 # =============================================================================
 # EDIT THESE (OPTIONAL — uncomment and adjust as needed)

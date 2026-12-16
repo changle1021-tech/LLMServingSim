@@ -18,16 +18,27 @@ campaign with its own overrides, not a CLI-default wrapper.
 > See **[Adding new hardware](./adding-hardware)**. This page covers
 > the day-to-day "I have a config, I want to profile it" flow.
 
-## DeepSeek-V4.1 Flash operators on one H100
+## DeepSeek-V4.1 Flash operators on one GPU
 
-Run these commands from the repository root in a vLLM environment with the native
-V4.1 CUDA model, FlashMLA and MXFP4 Marlin kernels. The implementation uses the
-V4.1 interfaces in vLLM commit `db9527a46873454610df6dbedf79a36d6bf1a7f6`.
-The standard profiler selects representative acquisition for this model.
+Run these commands from the repository root in a vLLM environment with a CUDA
+device that supports the model's BF16 activations, native attention and MXFP4
+experts. vLLM selects the kernels for the visible device. The hardware label
+names the output directory. Use a separate label or output root when measuring
+a different device. The standard profiler selects representative acquisition
+for this model.
+
+The project's vLLM install scripts apply the compatibility patch for
+sliding-window-only stacks. If you installed vLLM directly, apply it once
+with the same Python interpreter used for profiling.
+
+```bash
+python scripts/patches/vllm_v41_empty_kv_sources.py
+```
 
 ```bash
 model=deepseek-ai/DeepSeek-V4.1-Flash-1017
-CUDA_VISIBLE_DEVICES=0 python -m profiler profile "$model" --hardware H100 --tp 1
+hardware=my_gpu
+python -m profiler profile "$model" --hardware "$hardware" --tp 1
 ```
 
 This sweeps TP1/DP1/EP1 with eager text-only inference. The 40 backbone
@@ -40,7 +51,7 @@ host memory for one table, in addition to process and staging memory.
 
 The command writes `tp1/dense.csv`, `tp1/per_sequence.csv`,
 `tp1/attention.csv`, and `tp1/moe_components/` under
-`profiler/perf/H100/deepseek-ai/DeepSeek-V4.1-Flash-1017/fp8/`.
+`profiler/perf/<hardware>/deepseek-ai/DeepSeek-V4.1-Flash-1017/fp8/`.
 Layer-local rows carry their representative index. The trace generator
 maps each original layer to its row and distinguishes both shifted mHC
 calls within a layer. Attention covers prefill, one-token decode and mixed
@@ -50,7 +61,7 @@ routed expert and wrapper costs including shared-expert work.
 For a short grid on a separate output root, run:
 
 ```bash
-CUDA_VISIBLE_DEVICES=0 python -m profiler profile "$model" --hardware H100 --tp 1 \
+python -m profiler profile "$model" --hardware "$hardware" --tp 1 \
   --max-model-len 512 --max-num-seqs 4 --max-num-batched-tokens 32 \
   --attention-max-kv 64 --out-root /tmp/v41-smoke
 ```
@@ -58,7 +69,7 @@ CUDA_VISIBLE_DEVICES=0 python -m profiler profile "$model" --hardware H100 --tp 
 Refresh any of the four groups using the usual slice command:
 
 ```bash
-CUDA_VISIBLE_DEVICES=0 python -m profiler slice "$model" --hardware H100 \
+python -m profiler slice "$model" --hardware "$hardware" \
   --tp-refresh 1 --group attention
 ```
 
@@ -87,9 +98,9 @@ The diagnostic plan runs on CPU.
 ```bash
 model=deepseek-ai/DeepSeek-V4.1-Flash-1017
 python -m profiler v41-operators "$model" --plan
-CUDA_VISIBLE_DEVICES=0 python -m profiler v41-operators "$model" \
+python -m profiler v41-operators "$model" \
   --layer 24 --history 1024 --tokens 128 --out /tmp/v41
-CUDA_VISIBLE_DEVICES=0 python -m profiler v41-operators "$model" \
+python -m profiler v41-operators "$model" \
   --part experts --tp 4 --ep 8 --ep-rank 3 --tokens 128 --out /tmp/v41
 ```
 
@@ -108,7 +119,9 @@ for an offline copy. A layer-14 run retains its original hash seeds and bucket
 offsets while allocating only its own table.
 
 The expert command allocates the current rank's routed weights before native
-kernel conversion. EP equals TP times DP, so TP4/EP8 implies DP2. Rank 3 owns
+kernel conversion. It uses the selected backend's modular entry point for
+standard pre-routed tokens and prepares activations before timing. EP equals
+TP times DP, so TP4/EP8 implies DP2. Rank 3 owns
 global IDs 144 through 191. All six choices per token remain global. By default
 the balanced synthetic routing point uses the rank's proportional assignment
 count. Use `--active-experts` and `--local-assignments` for specific loads, or
@@ -181,8 +194,8 @@ ordinary/skew resume identities. Changing metadata is not a correction.
 From inside the vLLM Docker container at `/workspace`:
 
 ```bash
-# Edit the variables at the top of profiler/profile.sh, then:
-./profiler/profile.sh
+# Edit MODEL at the top of profiler/profile.sh, then:
+HARDWARE=my_gpu ./profiler/profile.sh
 ```
 
 The script auto-resolves the model architecture from the HF
@@ -198,11 +211,11 @@ doesn't.
 Catalog `native_profile: hybrid-residual` selects Kimi-K3's adapter through
 `profile`, category `slice` and `coverage` commands, under a narrower
 [native execution contract](./output-bundle#native-kimi-acquisition). For a small
-acquisition on a device supporting the admitted native backend, inside the
-vLLM 0.31 container:
+acquisition using vLLM's native Kimi-K3 implementation, inside the vLLM
+container:
 
 ```bash
-python -m profiler slice moonshotai/Kimi-K3 --hardware RTXPRO6000 \
+python -m profiler slice moonshotai/Kimi-K3 --hardware my_gpu \
   --tp 1 --dtype bfloat16 --max-model-len 1024 \
   --max-num-batched-tokens 16 --max-num-seqs 2 \
   --attention-max-kv 128 --gpu-memory-utilization 0.68 \
@@ -1111,7 +1124,7 @@ For bringing up a fresh GPU target across multiple models in one
 shot:
 
 ```bash
-./profiler/profile-all.sh
+HARDWARE=my_gpu ./profiler/profile-all.sh
 ```
 
 This wraps `python -m profiler profile` in a loop over the `JOBS` array.

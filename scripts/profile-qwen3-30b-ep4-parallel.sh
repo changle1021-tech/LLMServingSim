@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Profile TP1/DP4/EP4 and TP2/DP2/EP4 on two or four identical GPUs.
-# Run inside the vLLM environment. GPU IDs refer to devices visible there.
+# Profile TP1/DP4/EP4 and TP2/DP2/EP4 using the available measurement GPUs.
+# Run inside the vLLM environment. GPU_IDS can override the visible devices.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -78,18 +78,24 @@ moe_tp2() {
 }
 
 if [[ "${1:-}" == --worker ]]; then
-  case "$2" in
-    ordinary_tp1|ordinary_tp2|moe_tp1|moe_tp2) "$2" "$3" ;;
-    combined_tp1) ordinary_tp1 "$3"; moe_tp1 "$3" ;;
-    combined_tp2) ordinary_tp2 "$3"; moe_tp2 "$3" ;;
-    *) exit 2 ;;
-  esac
+  gpu="$2"
+  shift 2
+  for role in "$@"; do
+    case "$role" in
+      ordinary_tp1|ordinary_tp2|moe_tp1|moe_tp2) "$role" "$gpu" ;;
+      *) exit 2 ;;
+    esac
+  done
   exit 0
 fi
 
-IFS=',' read -r -a GPUS <<< "${GPU_IDS:-0,1,2,3}"
-if [[ ${#GPUS[@]} != 2 && ${#GPUS[@]} != 4 ]]; then
-  echo 'GPU_IDS must contain two or four distinct GPU IDs, separated by commas.' >&2
+visible_gpus="${GPU_IDS:-${CUDA_VISIBLE_DEVICES-}}"
+if [[ -z "$visible_gpus" && ! -v CUDA_VISIBLE_DEVICES ]]; then
+  visible_gpus="$("$PYTHON_BIN" -c 'import torch; print(",".join(map(str, range(torch.cuda.device_count()))))')"
+fi
+IFS=',' read -r -a GPUS <<< "$visible_gpus"
+if [[ ${#GPUS[@]} == 0 ]]; then
+  echo 'A visible GPU is required. Set GPU_IDS to override device selection.' >&2
   exit 2
 fi
 declare -A SEEN=()
@@ -122,22 +128,22 @@ trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 143' TERM
 
 start_worker() {
-  local role="$1" gpu="$2"
-  echo "GPU $gpu: $role"
-  setsid bash "$REPO_ROOT/scripts/profile-qwen3-30b-ep4-parallel.sh" --worker "$role" "$gpu" \
-    >"$LOG_DIR/$role.log" 2>&1 &
+  local gpu="$1"
+  shift
+  echo "GPU $gpu: $*"
+  setsid bash "$REPO_ROOT/scripts/profile-qwen3-30b-ep4-parallel.sh" --worker "$gpu" "$@" \
+    >"$LOG_DIR/$1.log" 2>&1 &
   PIDS+=("$!")
 }
 
-if [[ ${#GPUS[@]} == 4 ]]; then
-  start_worker ordinary_tp1 "${GPUS[0]}"
-  start_worker ordinary_tp2 "${GPUS[1]}"
-  start_worker moe_tp1 "${GPUS[2]}"
-  start_worker moe_tp2 "${GPUS[3]}"
-else
-  start_worker combined_tp1 "${GPUS[0]}"
-  start_worker combined_tp2 "${GPUS[1]}"
-fi
+roles=(ordinary_tp1 ordinary_tp2 moe_tp1 moe_tp2)
+for ((worker = 0; worker < ${#roles[@]} && worker < ${#GPUS[@]}; worker++)); do
+  tasks=()
+  for ((task = worker; task < ${#roles[@]}; task += ${#GPUS[@]})); do
+    tasks+=("${roles[task]}")
+  done
+  start_worker "${GPUS[worker]}" "${tasks[@]}"
+done
 
 FAILED=0
 for pid in "${PIDS[@]}"; do

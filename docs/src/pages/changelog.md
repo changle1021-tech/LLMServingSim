@@ -121,6 +121,11 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
 
 ### Fixed
 
+- DeepSeek-V4.1 profiling uses the available vLLM kernels on the selected CUDA
+  device and handles representative stacks without compressed KV sources.
+- Kimi-K3 profiling records the selected kernels' activation quantization and
+  validates their MXFP4 tensor layouts. Profiler launchers use caller-supplied
+  labels, and the Qwen3 parallel sweep distributes tasks across visible devices.
 - Restore Qwen3's dense down projection and Triton MoE component acquisition
   on vLLM 0.35.0. Keep MiniMax-M3's sparse attention and MoE schedules aligned
   when profiling a reduced decoder stack.

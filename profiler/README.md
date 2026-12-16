@@ -18,9 +18,10 @@ Start with [Quick start](#quick-start) to run a sweep, or use
 [Measurement behavior](#measurement-behavior), [Execution scope](#execution-scope)
 and [Output schema](#output-schema) explain how timings are collected and consumed.
 
-DeepSeek-V4.1 Flash uses the same `profile` and `slice` commands on one H100.
+DeepSeek-V4.1 Flash uses the same `profile` and `slice` commands on one CUDA
+device supported by the installed vLLM kernels.
 The profiler selects representative layers and writes TP1/DP1/EP1 tables for
-the simulator. See [commands, host memory and output](../docs/docs/profiler/running.md#deepseek-v41-flash-operators-on-one-h100).
+the simulator. See [commands, host memory and output](../docs/docs/profiler/running.md#deepseek-v41-flash-operators-on-one-gpu).
 
 ## Layout
 
@@ -297,8 +298,8 @@ see the [launcher instructions](../scripts/README.md).
 
 ### 2. Edit `profiler/profile.sh` for your run
 
-The script is a template — open it, change `MODEL` and `HARDWARE`, and
-optionally tweak the rest. Every knob below maps to a CLI flag on
+The script is a template. Edit `MODEL` and set `HARDWARE` in the script
+or the environment. Every knob below maps to a CLI flag on
 `python -m profiler profile`; shell variables left unset stay at the
 profiler's built-in defaults.
 The assignments below are opt-in examples, not active template defaults.
@@ -311,7 +312,7 @@ leave them unset or empty to disable them.
 MODEL="meta-llama/Llama-3.1-8B"     # HF-style <org>/<name>. A raw HF config.json
                                     # must live at configs/model/<MODEL>.json
                                     # (auto-downloaded on first run).
-HARDWARE="RTXPRO6000"               # Free-form label → folder name under perf/.
+HARDWARE="my_gpu"                   # Free-form output folder name under perf/.
 ```
 
 #### Sweep shape
@@ -343,7 +344,7 @@ engine graph execution. Both shell wrappers forward it and `GRID_FACTOR` only
 when explicitly nonempty. For example:
 
 ```bash
-GRID_FACTOR=2.0 CUDAGRAPH='{"mode":"FULL_AND_PIECEWISE","runner":"v2"}' ./profiler/profile.sh
+HARDWARE=my_gpu GRID_FACTOR=2.0 CUDAGRAPH='{"mode":"FULL_AND_PIECEWISE","runner":"v2"}' ./profiler/profile.sh
 ```
 
 Dense token axes include forward graph anchors alongside geometric points.
@@ -593,7 +594,7 @@ VERBOSITY="--verbose"               # DEBUG + vLLM stdout
 ### 3. Run
 
 ```bash
-./profiler/profile.sh
+HARDWARE=my_gpu ./profiler/profile.sh
 ```
 
 The profiler:
@@ -630,7 +631,7 @@ the `JOBS` array. Each entry specifies a model and explicit per-job flags.
 Inspect that array and the global overrides before bringing up a fresh GPU.
 
 ```bash
-./profiler/profile-all.sh
+HARDWARE=my_gpu ./profiler/profile-all.sh
 ```
 
 Global knobs accept environment variables (no argparse). Unlike `profile.sh`,
@@ -830,8 +831,8 @@ unknown startup observations are not usable policies. No additional metadata
 sidecar or source/version lock is created.
 
 The bundled acquisition hooks target NVIDIA CUDA. Another accelerator requires
-an audited acquisition adapter, not just a different image or hardware label;
-see [adding hardware](../docs/docs/profiler/adding-hardware.md).
+an acquisition adapter for its native model and kernel interfaces. See
+[adding hardware](../docs/docs/profiler/adding-hardware.md).
 
 The tracked `perf/` bundles and their metadata define available model, precision
 and parallelism coverage. Native MoE additionally requires a matching TP/DP/EP
@@ -861,7 +862,7 @@ timing and separate KDA components. Ordinary categories, residual contexts and
 the separate deployment-matched native MoE acquisition must complete before
 opt-in duration trace replay. Full profiles require `--skip-skew`; explicit local
 `--dp 1 --ep 1` is admitted, while distributed degrees remain unsupported.
-The shared machinery does not admit another backend. See
+vLLM selects the kernels and the profiler checks their observable layouts. See
 [native Kimi acquisition](../docs/docs/profiler/output-bundle.md#native-kimi-acquisition)
 for supported category slices, memory bounds and resume rules.
 

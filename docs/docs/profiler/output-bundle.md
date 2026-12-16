@@ -215,11 +215,12 @@ and FP32 norm from the initialized native parameters, preserving their relation
 instead of randomizing the derived buffers independently. These checks and
 copies occur outside timed forwards.
 
-The packed path requires the native auto-selected
-`DEEPGEMM_MXFP4` backend, BF16 activations and unsharded TP/PP/DP/EP1 without
-MTP or offload. Unsupported APIs, backends, layouts or synthetic sharding fail before
-publication. Ordinary models call the original loader unchanged; this contract
-does not add a universal quantized-weight initializer or complete model support.
+The packed path uses vLLM's auto-selected native MXFP4 expert backend and records
+its realized activation quantization and expert tensor layouts. This adapter
+captures BF16 model inputs on local TP/PP/DP/EP1 without MTP or offload.
+Publication requires a supported callable interface and sufficient observable
+postload tensor storage for the source geometry. Ordinary models use the native
+dummy loader.
 
 An authoritative main engine retains `dummy_weight_preparation` under
 `engine_resolved.per_tp`. Its completed initialization and postload-layout checks
@@ -392,12 +393,11 @@ serving memory feasibility, distributed execution or benchmark accuracy.
 
 `kimi_k3.yaml` selects `native_profile: hybrid-residual`. The shared
 `NativeProfile` host orchestration uses an adapter in `hooks/runtime_admission.py`
-for the runtime-admitted vLLM 0.31 Kimi-K3 text path: BF16 activations, native
-MXFP4/SITU experts, eager execution and local TP/PP/DP/EP1. Backend/ABI checks
-and observed layouts remain mandatory; exact library versions and historical
-source hashes are provenance rather than execution locks. Removing a fixed
-checkpoint or device-capability lock does not certify arbitrary devices or
-backends; a catalog alias alone cannot admit another native implementation.
+for vLLM's NVIDIA Kimi-K3 text implementation with BF16 inputs, native MXFP4/SITU
+experts, eager execution and local TP/PP/DP/EP1. vLLM chooses the kernels.
+The adapter checks their callable interfaces and records the observed layouts.
+Exact library versions and source hashes record provenance. A different native
+model implementation requires its own callable and layout adapter.
 
 The independently supplied nested configuration defines widths, expert count,
 top-k, the decoder schedule and residual block geometry. Shared stack helpers

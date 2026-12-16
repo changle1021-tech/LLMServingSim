@@ -10,7 +10,7 @@ from random import Random
 from statistics import mean
 from unittest.mock import patch
 
-from .v41_acquisition import _native_dummy_load, require_h100
+from .v41_acquisition import _native_dummy_load, require_cuda
 from ..v41_operators import compact_config
 
 
@@ -22,7 +22,7 @@ def engine_for(args, plan, *, components=False):
     # Resolve the worker extension before substituting the native V4.1 loader.
     from . import extension  # noqa: F401
 
-    require_h100()
+    torch, _ = require_cuda()
     config = args.model_config
     compact = compact_config(config, plan)
     kwargs = dict(HOST_ENGINE_DEFAULTS)
@@ -47,6 +47,8 @@ def engine_for(args, plan, *, components=False):
         with _native_dummy_load(config["text_config"]["engram_layer_ids"],
                                 compact["text_config"]["engram_layer_ids"]):
             llm = LLM(model=folder, **kwargs)
+        if llm.llm_engine.vllm_config.model_config.dtype != torch.bfloat16:
+            raise ValueError("V4.1 layer acquisition requires BF16 activations")
         yield llm, kwargs, probe_limits(llm, args)
         # The owner process exits after this stack, releasing pinned tables,
         # runner globals and the CUDA allocator together.

@@ -4,7 +4,7 @@
 #
 # Run from inside the vLLM Docker (scripts/docker-vllm.sh) at /workspace:
 #
-#     ./profiler/profile-all.sh
+#     HARDWARE=my_gpu ./profiler/profile-all.sh
 #
 # Each entry in JOBS is "<model>|<extra flags>". The extras are appended last
 # so they override the globals below -- which is not a nicety: MiniMax-M3
@@ -20,7 +20,7 @@
 
 set -uo pipefail          # not -e: one model failing should not lose the rest
 
-HARDWARE="${HARDWARE:-RTXPRO6000}"
+: "${HARDWARE:?Set HARDWARE to the output label under profiler/perf}"
 
 # --- Which models, and what each one needs ----------------------------------
 # TP is per job. For a **dense** model TP is the only way to shard, so both

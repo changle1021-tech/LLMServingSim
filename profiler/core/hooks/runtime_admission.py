@@ -774,14 +774,17 @@ class HybridResidualProfile:
                 or preparation.get('postload', {}).get('structure_verified') is not True
                 or set(contracts) != paths):
             raise ValueError('Hybrid residual native initialization/postload structure is incomplete')
+        logical_sizes = facts.get('logical_sizes')
+        cls.validate_layout(source, logical_sizes, stack)
         for contract in contracts.values():
-            if (contract.get('backend') != 'DEEPGEMM_MXFP4' or contract.get('backend_forced') is not False
+            if (not contract.get('backend') or contract.get('backend_forced') is not False
+                    or contract['backend'] != logical_sizes.get('moe_backend')
                     or contract.get('method_class') != 'vllm.model_executor.layers.quantization.mxfp4.Mxfp4MoEMethod'
-                    or contract.get('experts_class') != 'vllm.model_executor.layers.fused_moe.experts.deep_gemm_moe.DeepGemmFP4Experts'
+                    or not contract.get('experts_class')
                     or [contract.get(key) for key in ('physical_experts', 'logical_hidden', 'logical_intermediate')]
-                    != [text['num_experts'], text['routed_expert_hidden_size'], text['moe_intermediate_size']]):
+                    != logical_sizes.get('moe_allocated_geometry',
+                        [text['num_experts'], text['routed_expert_hidden_size'], text['moe_intermediate_size']])):
                 raise ValueError('Hybrid residual selected native expert backend/layout differs')
-        cls.validate_layout(source, facts.get('logical_sizes'), stack)
         return dict(schema=cls.schema, descriptor_sha256=cls.digest(_semantic(descriptor)),
                     facts=facts, facts_sha256=cls.digest(_semantic(facts)), forward_verified=False)
 
@@ -807,11 +810,10 @@ class HybridResidualProfile:
     def validate_layout(cls, config, facts, stack):
         """Validate observed shapes against source geometry and actual methods.
 
-        Projection alignment 16 belongs to the reviewed unquantized KDA path;
-        expert packing belongs to the selected DeepGemm MXFP4 method. Neither
-        is inferred from device marketing name or checkpoint dimensions.
+        Validate the supported projection alignment, cache format and expert
+        packing against tensors observed on the selected backend.
         """
-        from serving.core.memory_model import kimi_component_geometry, packed_expert_shapes
+        from serving.core.memory_model import kimi_component_geometry, packed_expert_shapes, tensor_nbytes
         from profiler.core.stack import expert_top_k
         if type(facts) is not dict:
             raise ValueError('Missing observed hybrid residual layouts')
@@ -831,36 +833,47 @@ class HybridResidualProfile:
                         head_shape=geometry['shapes']['head']['weight'])
         if any(row.attn == 'linear_attention' for row in stack):
             shapes = geometry['shapes']['linear_attention']
-            expected.update(kda_prefill_backend='flashkda', kda_decode_backend='native',
-                kda_in_proj_shape=shapes['in_proj'],
+            expected.update(kda_in_proj_shape=shapes['in_proj'],
                 kda_conv_shape_dtype=[shapes['conv'], 'torch.float32'],
-                kda_decode_conv_shape_dtype=[geometry['kda_decode_buffers']['conv'], 'torch.float32'],
                 kda_norm_shape_dtype=[shapes['norm'], 'torch.bfloat16'],
-                kda_decode_norm_shape_dtype=[geometry['kda_decode_buffers']['norm'], 'torch.float32'],
                 kda_A_log_shape_dtype=[shapes['A_log'], 'torch.float32'],
                 kda_dt_bias_shape_dtype=[shapes['dt_bias'], 'torch.float32'],
-                kda_derived_initialized=True, kda_state_shapes=geometry['kda_state_shapes'],
+                kda_state_shapes=geometry['kda_state_shapes'],
                 kda_state_dtypes=['torch.bfloat16','torch.float32'], kda_spec_tokens=0,
                 kda_recoverssm=False, kda_mamba_cache_mode='none')
+            has_derived = (facts.get('kda_decode_conv_shape_dtype') is not None
+                           or facts.get('kda_decode_norm_shape_dtype') is not None)
+            buffers = geometry['kda_decode_buffers']
+            expected.update(kda_derived_initialized=has_derived,
+                kda_decode_conv_shape_dtype=[buffers['conv'], 'torch.float32'] if has_derived else None,
+                kda_decode_norm_shape_dtype=[buffers['norm'], 'torch.float32'] if has_derived else None)
         if any(row.attn == 'full_attention' for row in stack):
-            expected.update(mla_nope=True, mla_output_gate=True, mla_backend='TRITON_MLA',
-                mla_impl='vllm.v1.attention.backends.mla.triton_mla.TritonMLAImpl',
-                mla_prefill_backend='vllm.v1.attention.backends.mla.prefill.flash_attn.FlashAttnPrefillBackend',
+            expected.update(mla_nope=True, mla_output_gate=True,
                 mla_cache_head_dtype=[geometry['mla_cache_head_size'],'torch.bfloat16'],
                 mla_cache_quant_mode='NONE', mla_cache_scale_values=[1.0]*6,
                 mla_absorbed_shape_dtype=[*geometry['mla_absorbed_shapes'], 'torch.bfloat16'],
                 mla_absorbed_alias_kv_b=[True,True], mla_absorbed_matches_source=True)
         if any(row.mlp == 'moe' for row in stack):
-            packed = packed_expert_shapes(text['num_experts'], text['routed_expert_hidden_size'],
-                geometry['moe_padded_intermediate'], weight_pack=2,scale_group_size=32,scales_per_element=4)
-            expected.update(moe_backend='DEEPGEMM_MXFP4',moe_backend_configured='auto',
-                moe_geometry=[text['hidden_size'],text['routed_expert_hidden_size'],
-                    geometry['moe_padded_intermediate'],text['num_experts'],expert_top_k(text),text['num_shared_experts']],
+            experts, hidden, intermediate = (text['num_experts'], text['routed_expert_hidden_size'],
+                                            geometry['moe_padded_intermediate'])
+            allocated = facts.get('moe_allocated_geometry', [experts, hidden, intermediate])
+            if (not isinstance(allocated, list) or len(allocated) != 3
+                    or any(type(n) is not int for n in allocated) or allocated[0] != experts
+                    or allocated[1] < hidden or allocated[2] < intermediate):
+                raise ValueError('Native MXFP4 allocation does not cover the source expert geometry')
+            # MXFP4 requires four bits per weight and one E8M0 byte per group of 32.
+            # Kernels may tile, pad or pack those bytes into different tensor dtypes.
+            minimum = packed_expert_shapes(*allocated, weight_pack=2, scale_group_size=32, scales_per_element=1)
+            for key, unpacked_bytes_shape in minimum.items():
+                record = facts.get('moe_' + key + '_shape_dtype')
+                if (not isinstance(record, list) or len(record) != 2 or not isinstance(record[0], list)
+                        or tensor_nbytes(*record) < math.prod(unpacked_bytes_shape)):
+                    raise ValueError('Native MXFP4 tensor cannot hold its allocated data: ' + key)
+            expected.update(moe_backend_configured='auto',
+                moe_geometry=[text['hidden_size'],hidden,intermediate,experts,expert_top_k(text),text['num_shared_experts']],
                 moe_activation=['situ',text['activation_situ_beta'],text['activation_situ_linear_beta']],
                 moe_scale_aliases_kernel=True,moe_shared_transform_bias_aliases=True,
                 moe_router_weight_logits_bias_dtypes=['torch.bfloat16','torch.float32','torch.float32'])
-            for key, value in packed.items():
-                expected['moe_'+key+'_shape_dtype'] = [value, 'torch.int32' if key.startswith('s') else 'torch.uint8']
         for name, value in expected.items():
             if cls.canonical(facts.get(name)) != cls.canonical(value):
                 raise ValueError('Native layout differs from source geometry: ' + name)
@@ -889,14 +902,17 @@ class HybridResidualProfile:
     def _kda_facts(cls, module, name, preparation, config):
         from .cache_pages import effective_mamba_cache_mode
         matches = [row for row in preparation['postload']['derived_buffers'] if row['name'] == name]
+        conv = getattr(module, 'decode_conv1d_weight', None)
+        norm = getattr(module, 'decode_norm_weight', None)
         initialized = (len(matches) == 1 and matches[0].get('source_copy_equal') is True
                        and matches[0].get('finite') is True)
         shape = cls._shape_dtype
         return dict(kda_prefill_backend=module.kda_prefill_backend, kda_decode_backend=module.kda_decode_backend,
             kda_in_proj_shape=shape(module.in_proj_qkvgfab.weight)[0],
             kda_conv_shape_dtype=shape(module.conv1d.weight),
-            kda_decode_conv_shape_dtype=shape(module.decode_conv1d_weight),
-            kda_norm_shape_dtype=shape(module.o_norm.weight), kda_decode_norm_shape_dtype=shape(module.decode_norm_weight),
+            kda_decode_conv_shape_dtype=shape(conv) if conv is not None else None,
+            kda_norm_shape_dtype=shape(module.o_norm.weight),
+            kda_decode_norm_shape_dtype=shape(norm) if norm is not None else None,
             kda_A_log_shape_dtype=shape(module.A_log), kda_dt_bias_shape_dtype=shape(module.dt_bias),
             kda_derived_initialized=initialized,kda_state_shapes=[list(s) for s in module.get_state_shape()],
             kda_state_dtypes=[str(dtype) for dtype in module.get_state_dtype()],
@@ -944,7 +960,8 @@ class HybridResidualProfile:
         shape=cls._shape_dtype
         return dict(moe_backend=method.mxfp4_backend.name,moe_backend_configured=method.moe.moe_backend,
             moe_geometry=[module.gate.weight.shape[1],module.moe_hidden_size,module.padded_moe_intermediate_size,
-                experts.w13_weight.shape[0],topk,module.num_shared_experts],
+                method.num_experts,topk,module.num_shared_experts],
+            moe_allocated_geometry=[method.num_experts,method.hidden_size,method.intermediate_size],
             moe_activation=[method.moe.activation.value,method.moe.activation_situ_beta,method.moe.activation_situ_linear_beta],
             moe_w13_shape_dtype=shape(experts.w13_weight),moe_w2_shape_dtype=shape(experts.w2_weight),
             moe_s13_shape_dtype=shape(s13),moe_s2_shape_dtype=shape(s2),

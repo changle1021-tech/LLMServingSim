@@ -1,4 +1,4 @@
-"""Eager single-H100 probes using the V4.1 native attention and MXFP4 paths."""
+"""Eager single-GPU probes using the V4.1 native attention and MXFP4 paths."""
 
 import json
 import tempfile
@@ -7,13 +7,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 
-def require_h100():
+def require_cuda():
     try:
         import torch
     except ImportError as exc:
-        raise RuntimeError("V4.1 acquisition requires CUDA-enabled PyTorch and an NVIDIA H100") from exc
-    if not torch.cuda.is_available() or "H100" not in torch.cuda.get_device_name():
-        raise RuntimeError("V4.1 acquisition requires an NVIDIA H100 on the selected CUDA device")
+        raise RuntimeError("V4.1 acquisition requires CUDA-enabled PyTorch") from exc
+    if not torch.cuda.is_available():
+        raise RuntimeError("V4.1 acquisition requires a visible CUDA device")
     import vllm
     return torch, vllm
 
@@ -51,9 +51,9 @@ def _native_dummy_load(original_ids, compact_ids):
 
     initialize = dummy_loader.initialize_single_dummy_weight
 
-    def initialize_tensor(tensor):
+    def initialize_tensor(tensor, *args, **kwargs):
         if tensor.device.type != "cpu" or not hasattr(tensor, "engram_vocab_start"):
-            return initialize(tensor)
+            return initialize(tensor, *args, **kwargs)
         if tensor.dtype == torch.uint8:
             tensor.fill_(127)  # UE8M0 scale 1.
         elif tensor.dtype == torch.float8_e4m3fn:
@@ -176,6 +176,8 @@ def measure_layer(args, config, model, plan):
         with _native_dummy_load(config["text_config"]["engram_layer_ids"], text["engram_layer_ids"]):
             llm = LLM(model=folder, **llm_kwargs)
         engine = llm.llm_engine
+        if engine.vllm_config.model_config.dtype != torch.bfloat16:
+            raise ValueError("V4.1 layer acquisition requires BF16 activations")
         runner = engine.model_executor.driver_worker.model_runner
         roots = roots_from_runner(runner, sampler_adapter=wrap_sampler_for_profiling)
         decoders = [m for m in roots["model"].modules() if type(m).__name__ == "DeepseekV4DecoderLayer"]
@@ -245,18 +247,47 @@ def measure_layer(args, config, model, plan):
                     tokenizer=args.tokenizer or model, traces=traces, resident_memory=memory_snapshot())
 
 
+def _routed_expert_class(method, config):
+    from vllm.model_executor.layers.fused_moe.modular_kernel import (
+        FusedMoEActivationFormat, FusedMoEExpertsModular,
+    )
+    from vllm.model_executor.layers.fused_moe.oracle.mxfp4 import (
+        _backend_activation_key, backend_to_kernel_cls,
+    )
+    from vllm.model_executor.layers.quantization.utils.quant_utils import kMxfp4Static
+    from .moe_expert_region import supports_standard_activation
+
+    standard = FusedMoEActivationFormat.Standard
+    selected = method.experts_cls
+    if selected is not None and issubclass(selected, FusedMoEExpertsModular):
+        if supports_standard_activation(selected, standard):
+            return selected
+
+    # The selected backend can expose a separate entry point for pre-routed tokens.
+    backend = method.mxfp4_backend
+    for candidate in backend_to_kernel_cls(backend):
+        if issubclass(candidate, FusedMoEExpertsModular) and supports_standard_activation(candidate, standard):
+            supported, _ = candidate.is_supported_config(candidate, config, kMxfp4Static,
+                                                         _backend_activation_key(backend), standard)
+            if supported:
+                return candidate
+    raise NotImplementedError(f"Native MXFP4 backend {backend} has no compatible standard pre-routed expert entry point")
+
+
 def measure_experts(args, config, plan):
     import torch
     from vllm.model_executor.layers.fused_moe.activation import MoEActivation
     from vllm.model_executor.layers.fused_moe.config import (
         FusedMoEConfig, FusedMoEParallelConfig, get_routing_method_type)
     from vllm.model_executor.layers.fused_moe.oracle.mxfp4 import (
-        Mxfp4MoeBackend, convert_weight_to_mxfp4_moe_kernel_format, make_mxfp4_moe_quant_config)
+        convert_weight_to_mxfp4_moe_kernel_format, make_mxfp4_moe_quant_config,
+    )
     from vllm.model_executor.layers.quantization.mxfp4 import Mxfp4MoEMethod
     from vllm.model_executor.model_loader.weight_utils import default_weight_loader
     from vllm.v1.worker.workspace import init_workspace_manager
     from .eager_measurement import extract_eager_forwards
     from .moe_expert_region import NativeExpertRegion
+    from .moe_live_region import _tensors, tensor_bytes
     from .skew_measurement import MARKER
     from ..moe_deployment import MoeTarget
     from ..moe_geometry import ExpertPlacement
@@ -276,8 +307,7 @@ def measure_experts(args, config, plan):
     cfg, placement = target.resolve(cfg, args.tokens)
     method = Mxfp4MoEMethod(cfg)
     backend = method.mxfp4_backend
-    if backend != Mxfp4MoeBackend.MARLIN:
-        raise ValueError(f"Native oracle selected {backend}; this probe supports the H100 Marlin expert ABI")
+    experts_cls = _routed_expert_class(method, cfg)
     geometry = method.maybe_roundup_sizes(cfg.hidden_dim, cfg.intermediate_size_per_partition,
                                           cfg.in_dtype, cfg.moe_parallel_config)
     if geometry != (cfg.hidden_dim, cfg.intermediate_size_per_partition):
@@ -291,8 +321,10 @@ def measure_experts(args, config, plan):
     class RankExperts(NativeExpertRegion):
         def __init__(self):
             self.config = cfg
+            self.device = device
             self.mapping = None if mapping is None else torch.tensor(mapping, dtype=torch.int32, device=device)
             layer = torch.nn.Module()
+            layer.swiglu_limit = cfg.swiglu_limit
             with torch.device(device):
                 method.create_weights(layer, cfg.num_local_experts, *geometry, cfg.in_dtype,
                                       weight_loader=default_weight_loader)
@@ -301,7 +333,8 @@ def measure_experts(args, config, plan):
                 backend, layer, layer.w13_weight, layer.w2_weight, layer.w13_weight_scale,
                 layer.w2_weight_scale, activation=cfg.activation)
             quant = make_mxfp4_moe_quant_config(backend, s13, s2, swiglu_limit=cfg.swiglu_limit, layer=layer)
-            self.experts = method.experts_cls(cfg, quant)
+            self.experts = experts_cls(cfg, quant)
+            self.experts.keep_constants(layer)
             self.experts.process_weights_after_loading(layer)
             self._bind_kernel()
 
@@ -332,7 +365,7 @@ def measure_experts(args, config, plan):
     return dict(region="post-dispatch routed experts", physical_devices=1, transport="none",
                 backend=backend.name, expert_class=type(region.experts).__name__, global_to_local=mapping,
                 w13_shape=list(region.w13.shape), w2_shape=list(region.w2.shape),
-                processed_weight_and_scale_bytes=sum(t.nbytes for t in (
-                    region.w13, region.w2, region.experts.w1_scale, region.experts.w2_scale)),
+                processed_weight_and_scale_bytes=tensor_bytes(_tensors((
+                    region.w13, region.w2, region.experts.w1_scale, region.experts.w2_scale))),
                 input_dtype=str(cfg.in_dtype), activation=cfg.activation.value, swiglu_limit=cfg.swiglu_limit,
                 weight_format="MXFP4", timings=timings, resident_memory=memory_snapshot())

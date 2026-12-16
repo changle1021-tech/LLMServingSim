@@ -14,20 +14,16 @@ def plans(model):
     for name, layer in model.named_modules():
         if type(layer).__module__ + "." + type(layer).__name__ != CLASS:
             continue
-        backend = getattr(layer,"kda_decode_backend",None)
         # Native loaders shard by the supplied degree (kda.py:436-477), not
         # a fixed TP list. This validates local copies, not backend support.
-        if (backend not in ("triton","native","flashinfer")
-                or type(layer.tp_size) is not int or layer.tp_size <= 0
+        if (type(layer.tp_size) is not int or layer.tp_size <= 0
                 or layer.num_heads % layer.tp_size
                 or layer.local_num_heads * layer.tp_size != layer.num_heads
                 or layer.local_projection_size * layer.tp_size != layer.projection_size):
-            raise ValueError("Unreviewed KDA decode backend/TP for derived dummy buffers")
+            raise ValueError("Invalid rank-local KDA geometry for derived dummy buffers")
         conv = getattr(layer,"decode_conv1d_weight",None)
         norm = getattr(layer,"decode_norm_weight",None)
-        if backend == "triton":
-            if conv is not None or norm is not None:
-                raise ValueError("Unexpected derived buffers for Triton KDA")
+        if conv is None and norm is None:
             result.append((name,layer,None,None))
             continue
         if not isinstance(conv,torch.Tensor) or not isinstance(norm,torch.Tensor):
@@ -70,7 +66,7 @@ def facts(preflight_plans):
     records = []
     for name,layer,conv_source,norm_source in preflight_plans:
         if conv_source is None:
-            records.append(dict(name=name,backend="triton",derived_buffers_required=False))
+            records.append(dict(name=name,backend=layer.kda_decode_backend,derived_buffers_required=False))
             continue
         if not torch.equal(layer.decode_conv1d_weight,conv_source):
             raise ValueError("KDA derived conv does not equal native source transform")

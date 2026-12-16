@@ -313,9 +313,12 @@ class HybridResidualSizes:
             output = p if name == 'kda_o_proj' else width
             return 2*t*output, bf16(shapes[group]['o_proj']), 2*t*h
         if name == 'kda_core':
-            norm = 'kda_norm_shape_dtype' if any(row[2] for row in self.requests) else 'kda_decode_norm_shape_dtype'
+            norm = facts['kda_norm_shape_dtype']
+            if not any(row[2] for row in self.requests):
+                norm = facts.get('kda_decode_norm_shape_dtype') or norm
             weight = sum(tensor_nbytes(*facts[key]) for key in
-                         ('kda_conv_shape_dtype', 'kda_A_log_shape_dtype', 'kda_dt_bias_shape_dtype', norm))
+                         ('kda_conv_shape_dtype', 'kda_A_log_shape_dtype', 'kda_dt_bias_shape_dtype'))
+            weight += tensor_nbytes(*norm)
             return 2*t*(5*p+n), weight, 2*t*p
         if name == 'attention':
             # Absorbed UK/UV are independently checked aliases of KV-B, so

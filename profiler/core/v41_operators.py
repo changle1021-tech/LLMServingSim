@@ -13,7 +13,7 @@ from .moe_geometry import ExpertPlacement
 
 
 def add_parser(sub):
-    parser = sub.add_parser("v41-operators", help="Measure a V4.1 representative stack or one EP rank on one H100.")
+    parser = sub.add_parser("v41-operators", help="Measure a V4.1 representative stack or one EP rank on one CUDA device.")
     parser.add_argument("model", help="Local config JSON or catalog model ID.")
     parser.add_argument("--part", choices=("layers", "experts"), default="layers")
     parser.add_argument("--layer", type=int, help="Original backbone index. Default: each distinct attention role.")
@@ -178,11 +178,11 @@ def make_plans(config, args):
 
 
 def _acquire(args, config, model, plan, dest):
-    from .hooks.v41_acquisition import measure_experts, measure_layer, memory_snapshot, require_h100
+    from .hooks.v41_acquisition import measure_experts, measure_layer, memory_snapshot, require_cuda
 
     if args.part == "layers":
         os.environ["VLLM_ENABLE_V1_MULTIPROCESSING"] = "0"
-    torch, vllm = require_h100()
+    torch, vllm = require_cuda()
     torch.cuda.reset_peak_memory_stats()
     if args.part == "experts":
         from vllm.config import VllmConfig, set_current_vllm_config

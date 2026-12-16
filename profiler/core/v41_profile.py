@@ -1,4 +1,4 @@
-"""Acquire H100 TP1 tables with one native V4.1 representative stack per process."""
+"""Acquire TP1 tables with one native V4.1 representative stack per process."""
 
 import ctypes
 import dataclasses
@@ -45,7 +45,7 @@ def validate(args, groups, degrees):
         raise ValueError("V4.1 representatives are selected from the source configuration; "
                          "use a model config for a different architecture")
     if args.dtype not in (None, "auto", "bfloat16") or args.kv_cache_dtype not in (None, "auto"):
-        raise ValueError("V4.1 H100 acquisition requires BF16 activations and native auto cache dtype")
+        raise ValueError("V4.1 acquisition requires BF16 activations and native auto cache dtype")
 
 
 def _child(arch_path, args, index, groups, cache, stage):
@@ -229,8 +229,8 @@ def _collect_stack(arch_path, args, index, selected, cache, stage):
 
 
 def _cache_directory(work, args, arch_path):
-    from .hooks.v41_acquisition import require_h100
-    torch, vllm = require_h100()
+    from .hooks.v41_acquisition import require_cuda
+    torch, vllm = require_cuda()
     options = dataclasses.asdict(args)
     options.pop("force")
     native = {key: value for key, value in os.environ.items()
@@ -278,7 +278,8 @@ def run(args, arch_path, out_root, *, group=None, tp=None):
         fcntl.flock(lock, fcntl.LOCK_EX)
         old = read_bundle(root)
         source = work / "pending" if old.get("synthetic") is True else root
-        if source.exists() and read_bundle(source).get("v41_roles") != roles:
+        previous = read_bundle(source)
+        if source.exists() and previous.get("v41_roles") != roles:
             raise ValueError(f"Incompatible existing V4.1 output at {source}; select a fresh --out-root")
         with tempfile.TemporaryDirectory(dir=work, prefix="publish-") as temporary:
             stage = Path(temporary) / root.name
@@ -309,12 +310,19 @@ def run(args, arch_path, out_root, *, group=None, tp=None):
             else:
                 group_with_limits = "attention" if "attention" in groups else groups[0]
                 facts = read_tp(stage / "tp1", f"v41_{group_with_limits}_stack_0")
+            device = facts.get("gpu")
+            if (device and previous.get("gpu") not in (None, "unknown", device)
+                    and set(previous.get("v41_measured_groups", [])) - set(groups)):
+                raise ValueError("V4.1 slices must use the measured device of the existing bundle; "
+                                 "choose a different --hardware label or --out-root")
             scoped = dataclasses.replace(args, attention_max_kv=facts["attention_max_kv"])
             persist_meta(scoped, arch_path, facts["engine_kwargs"], stage,
                          records_engine="attention" in groups, records_attention_grid="attention" in groups,
                          records_skew=False, measured_categories=groups)
             def seal(meta):
                 meta.update(synthetic=False, v41_roles=roles, tp_degrees=[1])
+                if device:
+                    meta["gpu"] = device
                 acquired = set(meta.get("v41_measured_groups", [])) | set(groups)
                 meta["v41_measured_groups"] = sorted(acquired)
                 meta["v41_complete"] = acquired == set(GROUPS)

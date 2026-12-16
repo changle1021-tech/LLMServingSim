@@ -70,8 +70,9 @@ Catalog-selected contextual profiles also require explicit duration replay and
 complete runtime-admitted category tables. The common loader validates their
 catalog/runtime identity against the independently loaded source configuration.
 Kimi-K3's hybrid/residual sizing derives dimensions and roles from that config
-and observed layouts, without copying one layer's residual contexts across
-the stack. See [Kimi replay](../docs/docs/simulator/trace-generation.md#native-kimi-duration-replay)
+and observed layouts. Expert bytes use the recorded postload tensor metadata;
+KDA decode uses its derived norm copy when the kernel allocates one.
+See [Kimi replay](../docs/docs/simulator/trace-generation.md#native-kimi-duration-replay)
 for its local eager scope and unsupported memory/distribution modes.
 The catalog and source config are included, but no Kimi performance bundle
 is committed. Ordinary `python -m serving` has no duration-replay flag and

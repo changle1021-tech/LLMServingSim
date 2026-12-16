@@ -59,6 +59,7 @@ class NativeExpertRegion:
         if not supports_standard_activation(cls, mk.FusedMoEActivationFormat.Standard):
             raise NotImplementedError(f"Native backend {backend} needs dispatched token metadata")
         self.config = config
+        self.device = w13.device
         self.mapping = None if mapping is None else mapping.to(w13.device)
         self.w13, self.w2 = convert_to_unquantized_kernel_format(backend, config, w13, w2)
         self.experts = cls(config, FUSED_MOE_UNQUANTIZED_CONFIG)
@@ -88,7 +89,7 @@ class NativeExpertRegion:
             raise ValueError("Routing must retain the complete global top-k width")
         if ids.dtype not in (torch.int32, torch.int64) or weights.dtype != torch.float32:
             raise ValueError("Unexpected routing dtype")
-        if any(v.device != self.w13.device for v in (hidden, ids, weights)):
+        if any(v.device != self.device for v in (hidden, ids, weights)):
             raise ValueError("All inputs must belong to the measurement device")
         if ids.min().item() < 0 or ids.max().item() >= cfg.num_experts:
             raise ValueError("Global expert ID out of range")
@@ -100,13 +101,20 @@ class NativeExpertRegion:
         if current_workspace_manager() is None:
             raise RuntimeError("Initialize the native workspace manager before binding")
 
+        # Convert the gathered activations to the selected kernel layout before
+        # timing. This local preparation performs no collective dispatch.
+        a1q, a1q_scale, tokens_meta, _, _ = self.impl.prepare_finalize.prepare(
+            hidden, weights, ids, cfg.num_experts, self.mapping, False,
+            self.experts.quant_config, defer_input_quant=self.experts.expects_unquantized_inputs,
+        )
+
         def compute():
             return self.impl._fused_experts(
-                in_dtype=hidden.dtype, a1q=hidden, a1q_scale=None,
+                in_dtype=hidden.dtype, a1q=a1q, a1q_scale=a1q_scale,
                 w1=self.w13, w2=self.w2, topk_weights=weights, topk_ids=ids,
                 activation=cfg.activation, global_num_experts=cfg.num_experts,
                 local_num_experts=cfg.num_local_experts, expert_map=self.mapping,
-                apply_router_weight_on_input=False, expert_tokens_meta=None,
+                apply_router_weight_on_input=False, expert_tokens_meta=tokens_meta,
                 output_alias=output_alias)
 
         return compute

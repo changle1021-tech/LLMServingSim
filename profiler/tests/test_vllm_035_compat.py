@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import enum
 import importlib.util
 import inspect
+import json
 from pathlib import Path
 import sys
 from types import ModuleType, SimpleNamespace
@@ -14,6 +15,56 @@ from types import ModuleType, SimpleNamespace
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.mark.parametrize("scale_pack,dtype", [(1, "torch.uint8"), (4, "torch.int32")])
+def test_kimi_mxfp4_layout_admits_native_scale_packing(scale_pack, dtype):
+    from profiler.core.hooks.runtime_admission import HybridResidualProfile
+    from profiler.core.stack import expert_top_k
+    from serving.core.memory_model import packed_expert_shapes
+
+    config = json.loads((REPO_ROOT / "configs/model/moonshotai/Kimi-K3.json").read_text())
+    model = config["text_config"]
+    experts, hidden, intermediate = (model[key] for key in (
+        "num_experts", "routed_expert_hidden_size", "moe_intermediate_size"))
+    vocab_shape = [model["vocab_size"], model["hidden_size"]]
+    facts = dict(parallel=[1, 1, 1, 1], enforce_eager=True, model_dtype="torch.bfloat16",
+        input_id_dtype="torch.int32", logits_dtype="torch.bfloat16", head_embedding_alias=False,
+        ordinary_linear_method="UnquantizedLinearMethod", ordinary_weight_dtype="torch.bfloat16",
+        norm_dtype="torch.bfloat16", embedding_shape=vocab_shape, head_shape=vocab_shape,
+        moe_backend_configured="auto",
+        moe_geometry=[model["hidden_size"], hidden, intermediate, experts,
+                      expert_top_k(model), model["num_shared_experts"]],
+        moe_activation=["situ", model["activation_situ_beta"], model["activation_situ_linear_beta"]],
+        moe_scale_aliases_kernel=True, moe_shared_transform_bias_aliases=True,
+        moe_router_weight_logits_bias_dtypes=["torch.bfloat16", "torch.float32", "torch.float32"])
+    # Include a backend that rounds the allocation up from the source width.
+    if scale_pack == 1:
+        hidden += 32
+        facts["moe_allocated_geometry"] = [experts, hidden, intermediate]
+    shapes = packed_expert_shapes(experts, hidden, intermediate, weight_pack=2,
+                                  scale_group_size=32, scales_per_element=scale_pack)
+    for key, shape in shapes.items():
+        facts[f"moe_{key}_shape_dtype"] = [list(shape), dtype if key.startswith("s") else "torch.uint8"]
+    stack = [SimpleNamespace(attn=None, mlp="moe")]
+
+    HybridResidualProfile.validate_layout(config, facts, stack)
+    facts["moe_s2_shape_dtype"][0][-1] -= 1
+    with pytest.raises(ValueError, match="cannot hold its allocated data: s2"):
+        HybridResidualProfile.validate_layout(config, facts, stack)
+
+
+@pytest.mark.parametrize("decode_norm,extra_bytes", [(None, 4), ([[2], "torch.float32"], 8)])
+def test_kimi_kda_decode_sizes_optional_native_buffers(decode_norm, extra_bytes):
+    from serving.core.component_sizes import HybridResidualSizes
+
+    config = (REPO_ROOT / "configs/model/moonshotai/Kimi-K3.json").read_text()
+    facts = dict(embedding_shape=[json.loads(config)["text_config"]["vocab_size"]],
+        kda_conv_shape_dtype=[[8], "torch.float32"], kda_A_log_shape_dtype=[[2], "torch.float32"],
+        kda_dt_bias_shape_dtype=[[4], "torch.float32"], kda_norm_shape_dtype=[[2], "torch.bfloat16"],
+        kda_decode_norm_shape_dtype=decode_norm)
+    adapter = HybridResidualSizes(config, json.dumps(dict(facts=facts)), 8, requests=((1, 1, False),))
+    assert adapter.sizes("kda_core", 1)[1] == 56 + extra_bytes
 
 
 def test_moe_experts_accept_vllm_035_padded_standard():
@@ -63,6 +114,21 @@ def _load_script_module(rel_path: str, name: str):
 # ---------------------------------------------------------------------------
 # Source patches (scripts/patches/)
 # ---------------------------------------------------------------------------
+
+def test_v41_replay_patch_handles_stacks_without_compressed_kv(tmp_path):
+    mod = _load_script_module("scripts/patches/vllm_v41_empty_kv_sources.py", "vllm_v41_replay_patch_test")
+    path = tmp_path / "model.py"
+    path.write_text("def cut(self, config):\n    cut = max(config.kv_source_layer_ids)\n    return cut\n")
+    mod.patch_path(path)
+    patched = path.read_text()
+    mod.patch_path(path)
+    assert path.read_text() == patched
+    namespace = {}
+    exec(compile(patched, str(path), "exec"), namespace)
+    model = SimpleNamespace(end_layer=4)
+    assert namespace["cut"](model, SimpleNamespace(kv_source_layer_ids=[])) == 4
+    assert namespace["cut"](model, SimpleNamespace(kv_source_layer_ids=[1, 2])) == 2
+
 
 def test_step_shape_patch_supports_mrv2_only_v035_tree(tmp_path):
     mod = _load_script_module("scripts/patches/vllm_step_shape_log.py", "vllm_step_shape_log_test")

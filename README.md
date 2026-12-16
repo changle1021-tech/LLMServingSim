@@ -433,8 +433,8 @@ python3 scripts/comm-plots.py astra-sim/inputs/runs/ns3_clos_demo/ns3/output
 仓库 `profiler/perf/` 已内置 `H100`、`RTXPRO6000`、`RTX4090` 下的多款模型性能数据（包括 Llama-3.1-8B、Qwen3-32B、Qwen3-30B-A3B、Qwen3.8-27B、DeepSeek-V3.2-Exp、DeepSeek-V4.1-Flash、GLM-5、GLM-5.3-Flash、MiniMax-M3 等）。如需采集新模型或新硬件，在 vLLM GPU 容器中运行：
 
 ```bash
-# 方式 1：编辑并运行模板脚本
-./profiler/profile.sh
+# 方式 1：编辑模板脚本里的模型，用自选标签命名采集输出
+HARDWARE=my_gpu ./profiler/profile.sh
 
 # 方式 2：直接调用 CLI
 python3 -m profiler profile meta-llama/Llama-3.1-8B --hardware H100 --tp 1,2
