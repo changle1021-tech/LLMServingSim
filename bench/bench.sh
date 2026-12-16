@@ -43,6 +43,9 @@ MAX_NUM_BATCHED_TOKENS="${MAX_NUM_BATCHED_TOKENS:-2048}"
 MAX_MODEL_LEN="${MAX_MODEL_LEN:-}"   # blank => use the model default
 DTYPE="${DTYPE:-bfloat16}"
 KV_CACHE_DTYPE="${KV_CACHE_DTYPE:-auto}"
+BLOCK_SIZE="${BLOCK_SIZE:-}"                    # blank => vLLM default (64 on CUDA in v0.35)
+GPU_MEMORY_UTILIZATION="${GPU_MEMORY_UTILIZATION:-}"  # blank => vLLM default (extensible KV = 1.0)
+EXTENSIBLE_KV_CACHE="${EXTENSIBLE_KV_CACHE:-}"  # blank => vLLM default; 1 enable, 0 disable
 SEED="${SEED:-42}"
 # vLLM load_format. "dummy" initializes weights randomly instead of reading a
 # checkpoint. Use it for controlled diagnostics, not automatically equivalent
@@ -95,6 +98,10 @@ cmd=(python3 -m bench run
 )
 
 [[ -n "$MAX_MODEL_LEN" ]] && cmd+=(--max-model-len "$MAX_MODEL_LEN")
+[[ -n "$BLOCK_SIZE" ]] && cmd+=(--block-size "$BLOCK_SIZE")
+[[ -n "$GPU_MEMORY_UTILIZATION" ]] && cmd+=(--gpu-memory-utilization "$GPU_MEMORY_UTILIZATION")
+[[ "$EXTENSIBLE_KV_CACHE" == "1" ]] && cmd+=(--enable-extensible-kv-cache)
+[[ "$EXTENSIBLE_KV_CACHE" == "0" ]] && cmd+=(--no-enable-extensible-kv-cache)
 [[ "$EXPERT_PARALLEL" == "1" ]] && cmd+=(--enable-expert-parallel)
 [[ "$DISABLE_CUSTOM_ALL_REDUCE" == "1" ]] && cmd+=(--disable-custom-all-reduce)
 [[ "$RESOLVE_ONLY" == "1" ]] && cmd+=(--resolve-only)

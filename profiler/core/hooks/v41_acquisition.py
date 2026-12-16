@@ -141,7 +141,7 @@ def measure_layer(args, config, model, plan):
     from .activity_collector import collect, roots_from_runner
     from .capture_scope_contract import contexts_from_architecture
     from .sampler_shim import wrap_sampler_for_profiling
-    from ..config import load_architecture
+    from ..config import apply_extensible_kv_cache_policy, load_architecture
     from ..v41_operators import compact_config
 
     arch = load_architecture(Path(__file__).resolve().parents[2] / "models/deepseek_v41.yaml")
@@ -162,15 +162,19 @@ def measure_layer(args, config, model, plan):
     n = args.tokens
     total = args.history + n
     budget = max(16, n, min(args.history, 2048))
+    llm_kwargs = dict(
+        tokenizer=args.tokenizer or model, load_format="dummy",
+        skip_tokenizer_init=True, enforce_eager=True, tensor_parallel_size=1,
+        distributed_executor_backend="uni", enable_prefix_caching=False,
+        async_scheduling=False, language_model_only=True, generation_config="vllm",
+        enable_chunked_prefill=True, max_num_seqs=1, max_num_batched_tokens=budget,
+        max_model_len=total + 2, kv_cache_memory_bytes=args.kv_cache_mib * 1024**2,
+    )
+    apply_extensible_kv_cache_policy(llm_kwargs, default=False)
     with tempfile.TemporaryDirectory(prefix="v41-profile-") as folder:
         Path(folder, "config.json").write_text(json.dumps(compact))
         with _native_dummy_load(config["text_config"]["engram_layer_ids"], text["engram_layer_ids"]):
-            llm = LLM(model=folder, tokenizer=args.tokenizer or model, load_format="dummy",
-                      skip_tokenizer_init=True, enforce_eager=True, tensor_parallel_size=1,
-                      distributed_executor_backend="uni", enable_prefix_caching=False,
-                      async_scheduling=False, language_model_only=True, generation_config="vllm",
-                      enable_chunked_prefill=True, max_num_seqs=1, max_num_batched_tokens=budget,
-                      max_model_len=total + 2, kv_cache_memory_bytes=args.kv_cache_mib * 1024**2)
+            llm = LLM(model=folder, **llm_kwargs)
         engine = llm.llm_engine
         runner = engine.model_executor.driver_worker.model_runner
         roots = roots_from_runner(runner, sampler_adapter=wrap_sampler_for_profiling)

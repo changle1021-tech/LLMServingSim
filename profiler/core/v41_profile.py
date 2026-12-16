@@ -50,7 +50,6 @@ def validate(args, groups, degrees):
 
 def _child(arch_path, args, index, groups, cache, stage):
     os.environ["VLLM_ENABLE_V1_MULTIPROCESSING"] = "0"
-    os.environ["VLLM_USE_V2_MODEL_RUNNER"] = "0"
     from .hooks.v41_grid import ScheduledCapture, engine_for
     from .engine import resolve_attention_max_kv
     from .moe_profile import acquire_components, resolve_targets

@@ -130,7 +130,7 @@ def resolve_sampling(args, limits, tp, *, dp=1, meta=None, include_stable=False)
                 runtime.get('activation_dtype', args.dtype),
                 runtime.get('kv_cache_dtype', args.kv_cache_dtype), runtime.get('quantization')))
             options = (None if args.cudagraph is None else
-                       dict(runner=runtime.get('runner') or 'v1') | args.cudagraph)
+                       dict(runner=runtime.get('runner') or 'v2') | args.cudagraph)
             source, reason = 'explicit target options', None
             if options is None:
                 if runtime.get('gpu') is not None and meta.get('gpu') is not None and runtime['gpu'] != meta['gpu']:
@@ -142,7 +142,7 @@ def resolve_sampling(args, limits, tp, *, dp=1, meta=None, include_stable=False)
                     options, source = graph_options(observation), 'observed worker capture'
                 else:
                     source = 'derived capture candidates'
-                    options = dict(runner=runtime.get('runner') or 'v1')
+                    options = dict(runner=runtime.get('runner') or 'v2')
                     support = runtime.get('attention_cg_support')
                     if support == 'NEVER' or (q > 1 and support == 'UNIFORM_SINGLE_TOKEN_DECODE'):
                         options['mode'] = 'PIECEWISE'

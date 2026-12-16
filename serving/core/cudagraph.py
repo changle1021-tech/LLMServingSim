@@ -1,9 +1,12 @@
-"""vLLM 0.31 forward shapes, independent of measured kernel times.
+"""vLLM 0.31/0.35 forward shapes, independent of measured kernel times.
 
 The target deployment's graph contract is not the profiler's eager engine
 configuration. This resolver models no-LoRA, non-DBO dispatch; the caller must
 supply the effective graph mode after attention-backend capability resolution.
-MRV1 remains the default; MRV2 has separate decode candidates and DP padding.
+vLLM 0.35.0 runs Model Runner V2 exclusively (``runner="v2"``), which is
+selected automatically from observed v0.35 worker captures in ``meta.yaml`` or
+explicit ``cudagraph.runner`` settings. Legacy configs omitting ``runner``
+retain ``"v1"`` by default so historical baselines remain reproducible.
 Dynamic/variable-length speculative decode and context parallelism are not modeled.
 """
 

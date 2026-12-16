@@ -925,6 +925,12 @@ class ProfileArgs:
     which every shot-feasibility filter is measured against — so it changes
     *which* shots a sweep contains, not just how fast it runs."""
 
+    enable_extensible_kv_cache: bool | None = None
+    """Override vLLM 0.35+'s ``enable_extensible_kv_cache`` option. None
+    disables extensible KV cache automatically during eager profiling when the
+    installed vLLM supports it, keeping static KV block geometry deterministic
+    for dummy KV initialization."""
+
     max_model_len: int | None = None
     """Cap the engine's context length. None lets vLLM take it from the model
     config. Bounds the kv axes and the per-shot length checks, so lowering it
@@ -1193,14 +1199,14 @@ HOST_ENGINE_DEFAULTS: dict[str, Any] = {
     # multi-TP via shrunk hf_overrides, see engine.fuse_engine_kwargs).
     "tensor_parallel_size": 1,
     # Paging block size is deliberately NOT set: vLLM's platform layer picks
-    # one the model's attention backend can actually use, and forcing a value
-    # can leave it with none. DeepSeek-V3.2's sparse MLA is the case in point --
-    # requesting 16 fails backend selection outright
+    # one the model's attention backend can actually use (vLLM 0.35 defaults
+    # to 64 on CUDA; earlier releases defaulted to 16), and forcing a value
+    # can leave a sparse/hybrid backend with none. DeepSeek-V3.2's sparse MLA
+    # is the case in point -- requesting 16 fails backend selection outright
     # ("FLASHINFER_MLA_SPARSE_SM120: [block_size not supported]") where letting
-    # vLLM choose gives 64. It only sizes the synthetic block table and never
-    # changes kernel time, so there was nothing to gain by pinning it.
-    # ``--block-size`` still overrides, and ``probe_limits`` reports whatever
-    # the engine settled on so the feasibility filters use the real value.
+    # vLLM choose gives 64. ``--block-size`` still overrides, and
+    # ``probe_limits`` reports whatever the engine settled on so the
+    # feasibility filters use the real value.
     # KV cache fraction of GPU memory. 0.9 is generous for the
     # 1-decoder-layer dummy model.
     "gpu_memory_utilization": 0.9,
@@ -1211,6 +1217,49 @@ HOST_ENGINE_DEFAULTS: dict[str, Any] = {
     # one captures the per-block cost and keeps profiling cheap.
     "hf_overrides": {"num_hidden_layers": 1},
 }
+
+
+def supports_extensible_kv_cache() -> bool:
+    """Return True when installed vLLM CacheConfig exposes enable_extensible_kv_cache."""
+    try:
+        from vllm.config import CacheConfig
+    except Exception:
+        return False
+    if hasattr(CacheConfig, "__dataclass_fields__"):
+        return "enable_extensible_kv_cache" in CacheConfig.__dataclass_fields__
+    model_fields = getattr(CacheConfig, "model_fields", None)
+    if isinstance(model_fields, dict):
+        return "enable_extensible_kv_cache" in model_fields
+    return hasattr(CacheConfig, "enable_extensible_kv_cache")
+
+
+def apply_extensible_kv_cache_policy(
+    kwargs: dict[str, Any],
+    explicit: bool | None = None,
+    *,
+    default: bool | None = False,
+) -> dict[str, Any]:
+    """Configure ``enable_extensible_kv_cache`` only when installed vLLM supports it.
+
+    vLLM 0.35.0 enables extensible KV cache by default on CUDA/ROCm, reserving
+    a device virtual address range and committing physical pages after warmup.
+    Eager profiling inspects and initializes static KV pages directly, so
+    ``default=False`` opts out automatically on vLLM >= 0.35 while remaining a
+    no-op on older vLLM versions that lack the parameter.
+    """
+    supported = supports_extensible_kv_cache()
+    if explicit is not None:
+        if not supported:
+            if explicit:
+                raise ValueError(
+                    "Installed vLLM does not support enable_extensible_kv_cache"
+                )
+            return kwargs
+        kwargs["enable_extensible_kv_cache"] = bool(explicit)
+        return kwargs
+    if default is not None and supported and "enable_extensible_kv_cache" not in kwargs:
+        kwargs["enable_extensible_kv_cache"] = bool(default)
+    return kwargs
 
 
 def variant_root(out_root: Path, args: ProfileArgs) -> Path:

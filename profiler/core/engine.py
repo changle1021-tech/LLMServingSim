@@ -32,6 +32,7 @@ from profiler.core.config import (
     HOST_ENGINE_DEFAULTS,
     SHARD_FIELDS,
     ProfileArgs,
+    apply_extensible_kv_cache_policy,
     probe_linear_attn_chunk,
     probe_moe_params,
 )
@@ -143,6 +144,8 @@ def _profile_engine_overrides(args: ProfileArgs) -> dict[str, Any]:
         out["block_size"] = args.block_size
     if args.gpu_memory_utilization is not None:
         out["gpu_memory_utilization"] = args.gpu_memory_utilization
+    if args.enable_extensible_kv_cache is not None:
+        out["enable_extensible_kv_cache"] = args.enable_extensible_kv_cache
     if args.max_model_len is not None:
         out["max_model_len"] = args.max_model_len
     if args.hf_overrides is not None:
@@ -399,6 +402,9 @@ def spin_up(
     overrides = _private_engine_overrides(engine_overrides)
     kwargs = fuse_engine_kwargs(args, tp, stack_axes, native_profile=native_profile)
     kwargs.update(overrides)
+    apply_extensible_kv_cache_policy(
+        kwargs, args.enable_extensible_kv_cache, default=False
+    )
     from .hooks.dummy_weights import validate_execution_scope
     validate_execution_scope(args.model_config, tp=tp, moe_ep=1,
                              profile_mtp=args.profile_mtp, kwargs=kwargs)

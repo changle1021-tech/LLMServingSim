@@ -26,6 +26,20 @@ def allocate_counts(counts_by_group, num_blocks):
     return [tuple(groups) for groups in result]
 
 
+def effective_mamba_cache_mode(cache_config) -> str:
+    """Resolve the effective Mamba state cache mode across vLLM versions.
+
+    vLLM 0.35 (PR #63830) removed ``CacheConfig.mamba_cache_mode`` and
+    automatically selects aligned checkpointing when prefix caching is enabled
+    and single-slot uncached state when prefix caching is disabled. Older
+    releases expose ``cache_config.mamba_cache_mode`` explicitly.
+    """
+    mode = getattr(cache_config, 'mamba_cache_mode', None)
+    if mode is not None:
+        return str(mode)
+    return 'align' if getattr(cache_config, 'enable_prefix_caching', False) else 'none'
+
+
 def allocate_shot_blocks(shot, runner):
     """Use installed generic cache specs; no model-family or version branch."""
     from vllm.v1.kv_cache_interface import (
@@ -54,7 +68,7 @@ def allocate_shot_blocks(shot, runner):
                     raise ValueError('Invalid group cache block size')
                 count = (new_tokens + history + size - 1) // size
                 if isinstance(spec, MambaSpec):
-                    mode = runner.vllm_config.cache_config.mamba_cache_mode
+                    mode = effective_mamba_cache_mode(runner.vllm_config.cache_config)
                     extra = int(spec.num_speculative_blocks)
                     if extra < 0:
                         raise ValueError('Invalid speculative state count')

@@ -30,8 +30,10 @@ def snapshot_worker(worker, declared_config=None):
             or getattr(parallel, 'prefill_context_parallel_size', 1) != 1):
         raise ValueError('LoRA, DBO, variable decode and context parallel capture are not modeled')
     speculative = cfg.speculative_config
-    if speculative is not None and speculative.uses_dynamic_speculative_decoding():
-        raise ValueError('Dynamic speculative capture is not modeled')
+    if speculative is not None:
+        dynamic_attr = getattr(speculative, 'uses_dynamic_speculative_decoding', False)
+        if dynamic_attr() if callable(dynamic_attr) else bool(dynamic_attr):
+            raise ValueError('Dynamic speculative capture is not modeled')
     if manager.decode_query_len != cfg.num_speculative_tokens + 1:
         raise ValueError('Worker decode query length differs from the supported fixed query')
     mode = manager.cudagraph_mode.name

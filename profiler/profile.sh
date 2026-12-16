@@ -59,7 +59,7 @@ HARDWARE="RTXPRO6000"
 # another. GPU_MEMORY_UTILIZATION also sets the KV block count, which every
 # shot-feasibility filter is measured against, so it changes *which* shots the
 # sweep contains.
-# BLOCK_SIZE=16
+# BLOCK_SIZE=64
 # GPU_MEMORY_UTILIZATION=0.9
 # MAX_MODEL_LEN caps the engine's context length; lowering it cuts profile
 # time on a long-context model.
@@ -116,7 +116,7 @@ HARDWARE="RTXPRO6000"
 # --- Sampling policy --------------------------------------------------------
 # Target graph capture points guide sampling; acquisition remains eager.
 # GRID_FACTOR=2.0                # ordinary non-graph token/request spacing
-# CUDAGRAPH='{"mode":"FULL_AND_PIECEWISE","runner":"v1"}'
+# CUDAGRAPH='{"mode":"FULL_AND_PIECEWISE","runner":"v2"}'
 
 # --- Attention grid ---------------------------------------------------------
 # Bounds the histories used to construct attention shots. Unset/empty uses

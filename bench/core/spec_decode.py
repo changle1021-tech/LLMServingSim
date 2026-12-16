@@ -8,7 +8,7 @@ three granularities, and ``bench validate`` puts them beside the simulator's:
   ``SpecDecodingStats.observe_draft`` (``vllm/v1/spec_decode/metrics.py``);
 * per run, in ``meta.json`` under ``speculative_decoding``: the same counters
   summed, per draft position as well;
-* per request, in ``requests.jsonl`` under ``spec_decode``: vLLM 0.31's
+* per request, in ``requests.jsonl`` under ``spec_decode``: vLLM 0.31/0.35's
   ``per_request_spec_decode_metrics`` payload
   (``RequestSpecDecodeMetrics.to_dict``), carried on the finished output's
   ``CompletionOutput.spec_decode_metrics`` for single-sequence requests.
@@ -32,7 +32,7 @@ from typing import Any
 
 
 # What makes vLLM draft a varying number of tokens per step
-# (``vllm/config/speculative.py`` at v0.31.0): a batch-size schedule that picks
+# (``vllm/config/speculative.py`` at v0.31/v0.35): a batch-size schedule that picks
 # N per batch (``uses_dynamic_speculative_decoding``), DSpark's per-request
 # verification budget, and the proposers that draft only what they match --
 # n-gram (none when nothing matches) and suffix decoding (N is a maximum). The
@@ -87,11 +87,12 @@ def resolved_variable_draft(speculative: Any) -> str | None:
     """Why vLLM's resolved ``SpeculativeConfig`` drafts a varying count, or None."""
     if speculative is None:
         return None
-    if speculative.uses_dynamic_speculative_decoding():
+    dynamic_attr = getattr(speculative, "uses_dynamic_speculative_decoding", False)
+    if dynamic_attr() if callable(dynamic_attr) else bool(dynamic_attr):
         return "dynamic speculative decoding (num_speculative_tokens_per_batch_size)"
-    if speculative.method in VARIABLE_DRAFT_METHODS:
+    if getattr(speculative, "method", None) in VARIABLE_DRAFT_METHODS:
         return f"method {speculative.method!r}"
-    if speculative.enable_adaptive_verification:
+    if getattr(speculative, "enable_adaptive_verification", False):
         return "enable_adaptive_verification"
     return None
 
@@ -149,7 +150,7 @@ def run_summary(num_speculative_tokens: int | None, steps: list[tuple]) -> dict:
 def completion_spec_metrics(output: Any) -> dict | None:
     """The finished output's per-request acceptance payload, or None.
 
-    vLLM 0.31 attaches ``RequestSpecDecodeMetrics`` to
+    vLLM 0.31/0.35 attaches ``RequestSpecDecodeMetrics`` to
     ``CompletionOutput.spec_decode_metrics`` on the finished output only, and
     only when ``per_request_spec_decode_metrics`` is not ``none``.
     """

@@ -9,9 +9,9 @@
 # Each entry in JOBS is "<model>|<extra flags>". The extras are appended last
 # so they override the globals below -- which is not a nicety: MiniMax-M3
 # *requires* --block-size 128 (its sparse selection works in 128-token blocks,
-# and the platform default of 16 fails outright with "No common block size for
-# 16"), while passing 128 globally would describe a paging regime the other
-# models are not simulated under.
+# and the platform default of 64 in vLLM 0.35 / 16 in earlier releases fails
+# outright with "No common block size"), while passing 128 globally would
+# describe a paging regime the other models are not simulated under.
 #
 # Output: profiler/perf/<HARDWARE>/<MODEL>/<variant>/tp<N>/
 # See ./profiler/profile.sh for the single-model equivalent and the full flag

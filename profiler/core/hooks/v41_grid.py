@@ -17,7 +17,7 @@ from ..v41_operators import compact_config
 @contextmanager
 def engine_for(args, plan, *, components=False):
     from vllm import LLM
-    from ..config import HOST_ENGINE_DEFAULTS
+    from ..config import HOST_ENGINE_DEFAULTS, apply_extensible_kv_cache_policy
     from ..engine import _profile_engine_overrides, probe_limits
     # Resolve the worker extension before substituting the native V4.1 loader.
     from . import extension  # noqa: F401
@@ -39,6 +39,9 @@ def engine_for(args, plan, *, components=False):
     # The ordinary profiler's default KV remainder would claim that memory.
     if components or args.gpu_memory_utilization is None:
         kwargs["kv_cache_memory_bytes"] = 1024**3
+    apply_extensible_kv_cache_policy(
+        kwargs, args.enable_extensible_kv_cache, default=False
+    )
     with tempfile.TemporaryDirectory(prefix="v41-grid-") as folder:
         Path(folder, "config.json").write_text(json.dumps(compact))
         with _native_dummy_load(config["text_config"]["engram_layer_ids"],

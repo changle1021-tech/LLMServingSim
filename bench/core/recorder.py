@@ -38,7 +38,8 @@ def write_meta(output_dir: Path, **fields: Any) -> None:
 
     ``kv_cache``
         Raw client cache fields: ``num_gpu_blocks``, ``block_size``,
-        ``num_kv_tokens``, ``gpu_memory_utilization``. In reviewed vLLM 0.31
+        ``num_kv_tokens``, ``gpu_memory_utilization``,
+        ``enable_extensible_kv_cache``. In reviewed vLLM 0.31/0.35
         DP clients, the block count sums connected engines and block size is
         the last READY value; their product is not a general token capacity.
         Additive ``capacity`` schema 1 qualifies these fields and records

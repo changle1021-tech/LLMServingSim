@@ -887,6 +887,7 @@ class HybridResidualProfile:
 
     @classmethod
     def _kda_facts(cls, module, name, preparation, config):
+        from .cache_pages import effective_mamba_cache_mode
         matches = [row for row in preparation['postload']['derived_buffers'] if row['name'] == name]
         initialized = (len(matches) == 1 and matches[0].get('source_copy_equal') is True
                        and matches[0].get('finite') is True)
@@ -900,7 +901,7 @@ class HybridResidualProfile:
             kda_derived_initialized=initialized,kda_state_shapes=[list(s) for s in module.get_state_shape()],
             kda_state_dtypes=[str(dtype) for dtype in module.get_state_dtype()],
             kda_spec_tokens=module.num_spec,kda_recoverssm=module.use_recoverssm,
-            kda_mamba_cache_mode=config.cache_config.mamba_cache_mode)
+            kda_mamba_cache_mode=effective_mamba_cache_mode(config.cache_config))
 
     @classmethod
     def _mla_facts(cls, module, config):
@@ -1005,6 +1006,7 @@ class HybridResidualProfile:
     def inspect_runtime(cls, runner, descriptor):
         import torch
         import vllm
+        from .cache_pages import effective_mamba_cache_mode
         from .dummy_weights import preparation_facts
         descriptor=cls.validate_descriptor(descriptor)
         model=runner.get_model()
@@ -1046,7 +1048,8 @@ class HybridResidualProfile:
                 dcp=parallel.decode_context_parallel_size,
                 ep=parallel.tensor_parallel_size*parallel.data_parallel_size if parallel.enable_expert_parallel else 1),
             expert_parallel=parallel.enable_expert_parallel,speculative=cfg.speculative_config is not None,
-            prefix_caching=cache.enable_prefix_caching,mamba_cache_mode=cache.mamba_cache_mode,
+            prefix_caching=cache.enable_prefix_caching,
+            mamba_cache_mode=effective_mamba_cache_mode(cache),
             multimodal_limits={name:mm.get_limit_per_prompt(name) for name in ('image','video')},
             resident_multimodal_tensors=resident_mm,cpu_offload_gb=cfg.offload_config.uva.cpu_offload_gb,
             prefetch_group_size=cfg.offload_config.prefetch.offload_group_size,
