@@ -9,6 +9,8 @@ from enum import Enum
 
 import torch
 
+from .moe_expert_region import supports_standard_activation
+
 
 def _layout(value):
     """Stable numerical policy and tensor layouts, without random dummy values."""
@@ -92,7 +94,7 @@ class LiveExpertRegion:
         self.experts = self.kernel.fused_experts
         self.monolithic = method.is_monolithic
         self.router_logits_dtype = router_logits_dtype
-        if self.experts.activation_format() != mk.FusedMoEActivationFormat.Standard:
+        if not supports_standard_activation(self.experts, mk.FusedMoEActivationFormat.Standard):
             raise NotImplementedError('Live native experts require standard token layout')
         self.w13, self.w2 = layer.w13_weight, layer.w2_weight
         self.mapping = layer.expert_map

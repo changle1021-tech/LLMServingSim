@@ -306,6 +306,8 @@ def _materialize_config(
     schedule_keys = ("linear_attn_config", "layer_types")
     if glm:
         schedule_keys += ("mlp_layer_types", "indexer_types")
+    if written.get("model_type") in ("minimax_m3_vl", "minimax_m3"):
+        schedule_keys += ("moe_layer_freq", "mlp_layer_types", "sparse_attention_config")
     for key in schedule_keys:
         if key in overrides and key in native_text:
             overrides[key] = copy.deepcopy(native_text[key])

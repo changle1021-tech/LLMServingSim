@@ -212,6 +212,8 @@ VLLM_GPUS='"device=0,1"' ./scripts/docker-vllm.sh
 
 裸机安装会配对 vLLM 和 PyTorch 的 CUDA 构建。版本选项见 [GPU 环境安装指南](docs/docs/getting-started/installation/vllm.mdx)。
 
+使用 Colab T4 测试采集流程时，支持 FP16 的模型可显式传入 `--dtype float16`。默认 BF16 数据需要支持 BF16 的 GPU。
+
 ---
 
 ## 3. 启动服务（WebUI）

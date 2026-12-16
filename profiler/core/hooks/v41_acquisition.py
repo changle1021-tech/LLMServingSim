@@ -250,7 +250,6 @@ def measure_experts(args, config, plan):
     from vllm.model_executor.layers.fused_moe.activation import MoEActivation
     from vllm.model_executor.layers.fused_moe.config import (
         FusedMoEConfig, FusedMoEParallelConfig, get_routing_method_type)
-    from vllm.model_executor.layers.fused_moe.modular_kernel import FusedMoEKernelModularImpl
     from vllm.model_executor.layers.fused_moe.oracle.mxfp4 import (
         Mxfp4MoeBackend, convert_weight_to_mxfp4_moe_kernel_format, make_mxfp4_moe_quant_config)
     from vllm.model_executor.layers.quantization.mxfp4 import Mxfp4MoEMethod
@@ -304,7 +303,7 @@ def measure_experts(args, config, plan):
             quant = make_mxfp4_moe_quant_config(backend, s13, s2, swiglu_limit=cfg.swiglu_limit, layer=layer)
             self.experts = method.experts_cls(cfg, quant)
             self.experts.process_weights_after_loading(layer)
-            self.impl = FusedMoEKernelModularImpl(None, self.experts)
+            self._bind_kernel()
 
     init_workspace_manager(device)
     with torch.inference_mode():

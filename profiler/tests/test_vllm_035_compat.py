@@ -16,6 +16,42 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
+def test_moe_experts_accept_vllm_035_padded_standard():
+    from profiler.core.hooks.moe_expert_region import supports_standard_activation
+
+    class Format(enum.Enum):
+        STANDARD = "standard"
+        PADDED_STANDARD = "padded_standard"
+        BATCHED = "batched_experts"
+
+        def is_superset(self, other):
+            return self == other or (self == Format.PADDED_STANDARD and other == Format.STANDARD)
+
+    assert supports_standard_activation(SimpleNamespace(activation_format=lambda: Format.PADDED_STANDARD),
+                                        Format.STANDARD)
+    assert not supports_standard_activation(SimpleNamespace(activation_format=lambda: Format.BATCHED),
+                                            Format.STANDARD)
+    assert supports_standard_activation(SimpleNamespace(activation_format=lambda: "standard"), "standard")
+    assert not supports_standard_activation(SimpleNamespace(activation_format=lambda: "batched"), "standard")
+
+
+def test_minimax_prefix_materializes_legacy_schedules():
+    from profiler.core.config import read_model_config
+    from profiler.core.stack import materialize_prefix, resolve_stack
+
+    source = read_model_config(REPO_ROOT / "configs/model/MiniMaxAI/MiniMax-M3.json")
+    original = source["text_config"]
+    result = materialize_prefix(source, {"num_hidden_layers": 4})
+    backbone = result["text_config"]
+
+    assert backbone["num_hidden_layers"] == 4
+    assert backbone["moe_layer_freq"] == [0, 0, 0, 1]
+    for key in ("sparse_attention_freq", "sparse_disable_index_value"):
+        assert backbone["sparse_attention_config"][key] == [0, 0, 0, 1]
+        assert len(original["sparse_attention_config"][key]) == original["num_hidden_layers"]
+    assert resolve_stack(result) == resolve_stack(source, prefix_layers=4)
+
+
 def _load_script_module(rel_path: str, name: str):
     spec = importlib.util.spec_from_file_location(name, REPO_ROOT / rel_path)
     assert spec is not None and spec.loader is not None

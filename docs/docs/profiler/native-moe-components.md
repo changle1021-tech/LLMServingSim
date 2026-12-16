@@ -322,7 +322,9 @@ The modular adapter requires positive DP, full EP, linear expert placement and
 unquantized native modular experts with standard activation layout. Its local
 and DP+EP contracts remain unchanged. The live adapter requires TP1/DP1/EP1 and
 standard token layout; monolithic kernels must expose verifiable native routing
-replay. Quantization or shared experts alone are not rejection conditions, but
+replay. Both adapters follow vLLM's activation-format compatibility rule, so
+Triton kernels declaring `PaddedStandard` can consume standard token rows.
+Quantization or shared experts alone are not rejection conditions, but
 an unsupported API, deferred finalization, input-weighted routing, fused shared
 gate, padded hidden dimensions, biased or redundant experts, LoRA, EPLB or
 tensor-sharded experts still fails explicitly. No removed whole-block acquisition

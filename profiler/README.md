@@ -678,6 +678,8 @@ list or per-model flags.
 Synthetic shots are checked against actual engine request, query-token and
 context limits before page allocation or GPU execution. Each request must fit
 its history, query and one output token within the context bound.
+MiniMax-M3 keeps the original per-layer schedule within the reduced decoder
+prefix used for acquisition.
 
 Coverage and component-layout discovery use fixed probes requiring at least
 5 requests, context length 258 and an acquisition token buffer of 68 (logical
@@ -693,6 +695,9 @@ Python stacks, tensor shapes or memory snapshots. Geometry and finite-output
 checks run outside timing. New native MoE components are measured eagerly,
 without isolated CUDA graph capture. Historical eager/graph tables retain their
 recorded modes.
+
+Triton MoE kernels on vLLM 0.35 can declare `PaddedStandard` while accepting
+the standard token rows supplied by native component acquisition.
 
 Ordinary layerwise categories and skew use per-call CUDA interval unions: streams
 on the same device share an interval union, while distinct module calls remain

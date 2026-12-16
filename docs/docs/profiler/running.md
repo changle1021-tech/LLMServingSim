@@ -272,6 +272,11 @@ See **[Cluster config → Hardware facts are inherited](../reference/cluster-con
 6. Acquires native MoE components for MoE models, at DP1 by default.
 7. Writes `meta.yaml` summarizing the run.
 
+Qwen3's dense down projection is bound under the Qwen3 MLP classes in vLLM
+0.35 and the Qwen2 MLP class used by older releases.
+For MiniMax-M3, the reduced decoder prefix carries the matching sparse
+attention and MoE schedule into the native model configuration.
+
 For each TP degree in `TP_DEGREES`, the profiler emulates that TP
 on a single GPU by dividing the model's per-rank shapes via
 `hf_overrides`. **You only need one GPU** for supported TP degrees.

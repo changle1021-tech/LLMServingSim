@@ -121,6 +121,9 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
 
 ### Fixed
 
+- Restore Qwen3's dense down projection and Triton MoE component acquisition
+  on vLLM 0.35.0. Keep MiniMax-M3's sparse attention and MoE schedules aligned
+  when profiling a reduced decoder stack.
 - Restore Llama profiling on vLLM 0.35.0, including decoder and final
   normalization and both scopes of the Transformers RoPE path. Bare-metal
   installation selects matching vLLM and PyTorch CUDA builds.

@@ -7,7 +7,26 @@ remain separate. Backend selection and workspace aliasing belong to vLLM.
 from dataclasses import asdict
 
 
+def supports_standard_activation(experts, standard):
+    """Use the native compatibility rule when the backend declares a superset."""
+    activation_format = experts.activation_format()
+    is_superset = getattr(activation_format, "is_superset", None)
+    if is_superset is not None:
+        return is_superset(standard)
+    return activation_format == standard
+
+
 class NativeExpertRegion:
+    def _bind_kernel(self):
+        from vllm.model_executor.layers.fused_moe.modular_kernel import FusedMoEKernelModularImpl
+        from vllm.model_executor.layers.fused_moe.prepare_finalize.no_dp_ep import (
+            MoEPrepareAndFinalizeNoDPEPModular,
+        )
+
+        # The isolated call starts after dispatch. vLLM 0.35 still asks the
+        # local prepare/finalize object whether it supplies an output buffer.
+        self.impl = FusedMoEKernelModularImpl(MoEPrepareAndFinalizeNoDPEPModular(), self.experts)
+
     def __init__(self, config, w13, w2):
         import torch
         import vllm
@@ -37,13 +56,13 @@ class NativeExpertRegion:
         backend, cls = select_unquantized_moe_backend(config)
         if cls is None or not issubclass(cls, mk.FusedMoEExpertsModular):
             raise NotImplementedError(f"Native backend {backend} needs a monolithic adapter")
-        if cls.activation_format() != mk.FusedMoEActivationFormat.Standard:
+        if not supports_standard_activation(cls, mk.FusedMoEActivationFormat.Standard):
             raise NotImplementedError(f"Native backend {backend} needs dispatched token metadata")
         self.config = config
         self.mapping = None if mapping is None else mapping.to(w13.device)
         self.w13, self.w2 = convert_to_unquantized_kernel_format(backend, config, w13, w2)
         self.experts = cls(config, FUSED_MOE_UNQUANTIZED_CONFIG)
-        self.impl = mk.FusedMoEKernelModularImpl(None, self.experts)
+        self._bind_kernel()
         self.contract = dict(
             schema="native-modular-expert-region", vllm_version=str(vllm.__version__),
             backend=backend.value, expert_class=f"{cls.__module__}.{cls.__name__}",

@@ -85,9 +85,9 @@ catalog:
     act_fn:
       vllm: SiluAndMul
     down_proj:
-      # Qwen3's dense MLP reuses Qwen2's class.
+      # Older vLLM releases reused Qwen2's MLP for dense Qwen3.
       vllm: RowParallelLinear
-      within: Qwen2MLP
+      within: [Qwen2MLP, Qwen3MLP, Qwen3MoeMLP]
     final_layernorm:
       vllm: RMSNorm
       within: [Qwen3ForCausalLM, Qwen3MoeForCausalLM]
