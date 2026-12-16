@@ -8,11 +8,11 @@ live with their module.
 
 | File | Purpose |
 | --- | --- |
-| `docker-vllm.sh`  | Launch the vLLM CUDA 13 container (profiler + bench + workloads.generators). Mounts the repo as `/workspace`, pins vLLM 0.31.0, installs `datasets`, `matplotlib`, `pandas` and Torch's pinned NCCL dependency, and applies `scripts/patches/`. |
+| `docker-vllm.sh`  | Launch the vLLM CUDA 13.2 container (profiler + bench + workloads.generators). Mounts the repo as `/workspace`, defaults to `vllm/vllm-openai:v0.35.0` (override with `VLLM_IMAGE`), installs `datasets`, `matplotlib`, and `pandas`, and applies `scripts/patches/`. |
 | `docker-sim.sh`   | Launch the simulator Docker container (ASTRA-Sim + sim Python deps). Runs `sim-container-init.sh` on start to prepare Chakra and backends. |
 | `sim-container-init.sh` | Container bootstrap script called by `docker-sim.sh` to install missing Python deps, Chakra, and C++ backends. |
 | `setup-sim.sh`    | Bare-metal simulator setup: creates a project-local `conda-forge` toolchain and Python 3.10 environment under `.sim-env/`, installs dependencies, runs `compile.sh`, and verifies build artifacts. |
-| `install-vllm.sh` | Bare-metal vLLM 0.31.0 install into the repository's Python 3.12 `.venv`. Uses uv's `cu130` PyTorch backend, installs the same extras and NCCL pin, then applies the same source patches as Docker. |
+| `install-vllm.sh` | Bare-metal vLLM 0.35.0 install into the repository's `.venv` (default Python 3.14, `--torch-backend cu132`; override with `PYTHON_VERSION` / `TORCH_BACKEND`). Installs the same extras and applies the same source patches as Docker. |
 | `compile.sh`      | Install the Chakra trace converter and build ASTRA-Sim backends (`analytical`, `ns3`, or `all`). Rerun after any change under `astra-sim/`, including `llm_converter.py`. |
 | `monitor_run.py` | Run one command with process-tree RSS, host-memory, swap-growth and timeout guards; write CSV telemetry and a JSON completion summary. Optional GPU telemetry targets one explicit physical UUID. |
 | `ns3-network-plots.py` | Read retained ns-3 network monitor CSVs and generate offline interactive port-throughput, utilization and configured-QP-rate charts. Uses the Python standard library. See the [monitoring guide](../docs/docs/simulator/ns3-backend.md#network-monitoring). |
@@ -111,19 +111,21 @@ Run `bench/bench.sh` after entering the vLLM container or activating the venv;
 the benchmark template uses the current environment's `python3` and does not
 launch Docker or activate an environment itself.
 
-The installer requires a uv version supporting `--torch-backend cu130` and a
-compatible NVIDIA driver. Docker remains the reference environment; a successful
-dependency installation does not establish model/backend acquisition coverage.
+The installer requires a uv version supporting `--torch-backend cu132` (or the
+selected `TORCH_BACKEND`) and a compatible NVIDIA driver. Docker remains the
+reference environment; a successful dependency installation does not establish
+model/backend acquisition coverage.
 
 The retained MiniMax-M3 MTP namespace patch prevents target/drafter layer-name
-collisions. The SM120 sparse-MLA fix is upstream in vLLM 0.31.0, so its backport
-is removed. Step-shape logging is an explicitly optional CPU-entry diagnostic
-(`VLLM_STEP_SHAPE_LOG`), not a GPU timer. Gate statistics are enabled by
+collisions when present upstream and is a no-op if already separated upstream.
+Step-shape logging (`VLLM_STEP_SHAPE_LOG`) targets Model Runner V2 (the sole
+GPU runner in vLLM 0.35.0+) and remains an explicitly optional CPU-entry
+diagnostic, not a GPU timer. Gate statistics are enabled by
 `bench --record-gate-stats` or `VLLM_MOE_ACTIVATED_LOG`, require eager execution,
 and cover modular routers rather than every MoE backend. Both observers are
-disabled by default. The NCCL package pin does not force a communication backend.
-Recorded profile bundles and benchmark truths retain their original versions;
-changing the launcher does not remeasure or certify them on vLLM 0.31.0.
+disabled by default. Recorded profile bundles and benchmark truths retain their
+original versions; changing the launcher does not remeasure or certify them on
+vLLM 0.35.0.
 
 ## Editing notes
 

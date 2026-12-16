@@ -114,7 +114,7 @@ LLMServingSim/
 - **Working directory**: run `python -m serving` from the repository root with **repo-relative** dataset paths (the loader prepends `../` after chdir to `astra-sim/`). Pass an absolute path for `--inputs-root`.
 - **Containers**:
   - Simulator (CPU): `scripts/docker-sim.sh` (mounts repo at `/app/LLMServingSim`, builds via `scripts/compile.sh`).
-  - vLLM (GPU): `scripts/docker-vllm.sh` (`vllm/vllm-openai:v0.31.0`, mounts repo at `/workspace`; set `VLLM_GPUS='"device=2,3"'` to restrict GPUs; export `HF_TOKEN` for gated models).
+  - vLLM (GPU): `scripts/docker-vllm.sh` (`vllm/vllm-openai:v0.35.0`, Python 3.14 / CUDA 13.2.1, Model Runner V2 only; mounts repo at `/workspace`; set `VLLM_GPUS='"device=2,3"'` to restrict GPUs; export `HF_TOKEN` for gated models). Profiler opts out of extensible KV cache automatically during eager runs when supported and derives Mamba state cache mode from `enable_prefix_caching` when `CacheConfig.mamba_cache_mode` is absent (vLLM PR #63830).
   - Use `scripts/monitor_run.py` for bounded long runs (RSS/memory/timeout guards).
 - **Regression & validation commands**:
   1. `./serving/validate.sh` — run after every change touching `serving/` or shared `profiler/` helpers (`--clocks-only`, `--list`, `--update`). Checks exact deterministic clocks (`serving/validate-baselines.txt`) and `bench/examples` md5s.

@@ -279,8 +279,8 @@ shots exist, not just the numbers in them.
 ./scripts/docker-vllm.sh
 ```
 
-The launcher uses `vllm/vllm-openai:v0.31.0` (CUDA 13), installs the shared
-`datasets`, `matplotlib` and `pandas` dependencies plus the pinned NCCL package,
+The launcher uses `vllm/vllm-openai:v0.35.0` (Python 3.14 / CUDA 13.2.1),
+installs the shared `datasets`, `matplotlib` and `pandas` dependencies,
 and applies the repository's vLLM patches. No manual installation is needed
 inside that container. Existing bundles retain their recorded acquisition
 versions; the environment upgrade does not certify every catalog/backend.

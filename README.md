@@ -24,7 +24,7 @@
 | 场景 | 硬件与系统要求 |
 | --- | --- |
 | 运行仿真 / 启动 WebUI / 对比已有 Bench 记录 | **仅需 CPU**，Linux（x86_64 / arm64，Windows 可用 WSL2），Docker 或本机环境，建议内存 16 GB+ |
-| 采集新硬件或新模型性能（Profiler）/ 实机跑 vLLM Bench | 额外需要 NVIDIA GPU + NVIDIA Container Toolkit + 兼容 CUDA 13 的驱动（默认镜像 `vllm/vllm-openai:v0.31.0`），建议内存 32 GB+ |
+| 采集新硬件或新模型性能（Profiler）/ 实机跑 vLLM Bench | 额外需要 NVIDIA GPU + NVIDIA Container Toolkit + 兼容 CUDA 13.2 的驱动（默认镜像 `vllm/vllm-openai:v0.35.0`），建议内存 32 GB+ |
 
 > 仓库已内置 `H100`、`RTXPRO6000`、`RTX4090` 的性能数据，直接运行仿真无需 GPU。
 

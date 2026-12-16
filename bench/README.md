@@ -43,7 +43,7 @@ bench/                         Python package: python -m bench
 files and runs on CPU in the simulator environment; it does not boot vLLM.
 For open-loop requests against a separately running vLLM HTTP server, see the
 [HTTP trace client guide](../docs/docs/reference/bench-cli.md#open-loop-http-trace-client).
-The shared launcher targets vLLM 0.31.0 / CUDA 13. Committed reference runs
+The shared launcher targets vLLM 0.35.0 / CUDA 13.2. Committed reference runs
 retain the versions in their metadata; changing the launcher does not refresh them.
 The committed examples validate their stored profile bundles, not automatically
 a new acquisition made with the latest profiler. Check both profile acquisition

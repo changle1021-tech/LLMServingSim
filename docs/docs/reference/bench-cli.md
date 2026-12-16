@@ -98,6 +98,9 @@ comparison is not apples-to-apples.
 | `--max-model-len` | int | `None` | vLLM `max_model_len`. `None` uses the model's own maximum |
 | `--dtype` | string | `bfloat16` | Model dtype |
 | `--kv-cache-dtype` | string | `auto` | vLLM `kv_cache_dtype` |
+| `--block-size` | int | `None` | Optional vLLM KV cache block size in tokens. `None` uses vLLM's platform default (`64` on CUDA in vLLM 0.35; pass `--block-size 16` to reproduce legacy 16-token paging). `bench.sh` equivalent: `BLOCK_SIZE` |
+| `--gpu-memory-utilization` | float | `None` | Optional vLLM `gpu_memory_utilization` in `(0, 1]`. Leave unset on vLLM 0.35 so extensible KV cache sizes blocks from post-warmup free memory (default `1.0`). `bench.sh` equivalent: `GPU_MEMORY_UTILIZATION` |
+| `--enable-extensible-kv-cache` / `--no-enable-extensible-kv-cache` | bool | `None` | Override vLLM 0.35+'s extensible KV cache. Unset keeps vLLM's default (enabled on CUDA/ROCm unless `--kv-cache-memory-bytes` is set); `--no-enable-extensible-kv-cache` reverts to legacy pre-profiling estimation. `bench.sh` equivalent: `EXTENSIBLE_KV_CACHE=1` / `0` |
 | `--kv-cache-memory-bytes` | int | `None` | Explicit per-GPU KV cache budget for capacity-matched controls. `None` retains automatic memory profiling. Verify complete `kv_cache.capacity.per_engine` observations; equal utilization does not guarantee equal blocks, and a DP client scalar can be an aggregate |
 | `--seed` | int | `42` | Sampling seed |
 | `--load-format` | string | `auto` | vLLM `load_format`. `dummy` skips checkpoint reads and initializes random weights. For dense models, fixed-input/fixed-output-length replay makes this useful for controlled performance diagnostics, not automatically interchangeable end-to-end truth. Verify the resolved backend and KV block count on every boot. MoE routing can depend on real weights and activations, so dummy weights need a separate routing control. The load format is recorded in `meta.json` |
@@ -108,20 +111,23 @@ comparison is not apples-to-apples.
 
 :::note[Defaults differ from `python -m serving`]
 `bench run` defaults `--dtype` to `bfloat16` outright, where the
-simulator resolves it from the model config's `torch_dtype`. `bench`
-also has no `--block-size`: vLLM picks the KV block size itself, and
-values it settled on are recorded in `meta.json`. For new DP runs use the
-corresponding complete `kv_cache.capacity.per_engine` entry, including its
-block size. Historical single-engine references retain `kv_cache.block_size`.
-Pass the matched value to the simulator as `--block-size` or an instance override.
+simulator resolves it from the model config's `torch_dtype`. When
+`--block-size` is omitted, vLLM picks the KV block size itself (`64` on CUDA in
+vLLM 0.35; `16` on ROCm and older CUDA releases), and the value it settled on
+is recorded in `meta.json`. For new DP runs use the corresponding complete
+`kv_cache.capacity.per_engine` entry, including its block size. Historical
+single-engine references retain `kv_cache.block_size`. Pass the matched value
+to the simulator as `--block-size` or an instance override.
 :::
 
-The benchmark CLI does not expose every vLLM engine option. In particular,
-`gpu_memory_utilization` inherits the installed vLLM default; there is no
-`--gpu-memory-utilization` flag. The committed RTXPRO6000 references record
-0.92, so invoking the current wrapper is not an exact reconstruction of their
+When `--gpu-memory-utilization` is omitted, `gpu_memory_utilization` inherits
+the installed vLLM default (unset / `1.0` with extensible KV cache on vLLM
+0.35). Committed RTXPRO6000 v0.31 references record `0.92`, so invoking the
+wrapper with default flags does not automatically reconstruct historical
 settings. Verify effective settings and observed KV capacity for every new
-reference, including when using an explicit `--kv-cache-memory-bytes` budget.
+reference, including when using `--block-size`, `--gpu-memory-utilization`,
+`--no-enable-extensible-kv-cache`, or an explicit `--kv-cache-memory-bytes`
+budget.
 
 ### Speculative decoding
 

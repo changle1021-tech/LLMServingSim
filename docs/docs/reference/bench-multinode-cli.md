@@ -5,7 +5,7 @@ title: Multi-node Bench CLI
 
 # `python -m bench_multinode` CLI
 
-`bench_multinode` runs the flat-request vLLM replay on a Ray cluster and validates recorded results against simulator output. It is a separate entry point from `python -m bench`. Run it on the Ray head node with `./bench_multinode/bench_multinode.sh`; an optional `./bench_multinode/docker_multinode.sh` starts the same vLLM 0.31 environment with host networking. `VLLM_GPUS` selects the visible GPUs in that container.
+`bench_multinode` runs the flat-request vLLM replay on a Ray cluster and validates recorded results against simulator output. It is a separate entry point from `python -m bench`. Run it on the Ray head node with `./bench_multinode/bench_multinode.sh`; an optional `./bench_multinode/docker_multinode.sh` starts the same vLLM 0.35 environment with host networking. `VLLM_GPUS` selects the visible GPUs in that container. Optional `--block-size`, `--gpu-memory-utilization`, and `--enable-extensible-kv-cache` / `--no-enable-extensible-kv-cache` flags (`BLOCK_SIZE`, `GPU_MEMORY_UTILIZATION`, `EXTENSIBLE_KV_CACHE` in `bench_multinode.sh`) match single-node `bench run`.
 
 Before starting a run, place identical repository code at the same container path (`/workspace`) on every node, and make model weights available at the same path on all nodes. The dataset and output directory are read and written on the head node only. Start the head and workers with `./bench_multinode/ray_multinode.sh`; then manually place the TP, PP, and DP ranks across the nodes. The harness does not verify physical placement or automatically assign ranks to hosts.
 
