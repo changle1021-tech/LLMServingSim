@@ -43,6 +43,7 @@ VALID_SLICE_GROUPS = {
     "mtp",
 }
 VALID_EXEC_MODES = {"local", "docker", "nerdctl", "ssh"}
+DEFAULT_VLLM_DOCKER_IMAGE = "vllm/vllm-openai:v0.35.0"
 KNOWN_CATEGORIES = (
     "dense",
     "per_sequence",
@@ -123,7 +124,7 @@ def parse_local_ssh_config() -> list[dict[str, Any]]:
                 "ssh_key": identity,
                 "remote_repo": "",
                 "remote_docker": True,
-                "docker_image": "vllm/vllm-openai:v0.31.0",
+                "docker_image": DEFAULT_VLLM_DOCKER_IMAGE,
                 "gpu_devices": "0",
                 "source": "ssh_config",
             })
@@ -495,7 +496,7 @@ def build_profiler_command(spec: dict[str, Any], repo_root: Path) -> dict[str, A
 
     elif exec_mode in ("docker", "nerdctl"):
         runtime_bin = "nerdctl" if exec_mode == "nerdctl" else "docker"
-        image = str(exec_cfg.get("docker_image") or "vllm/vllm-openai:v0.31.0").strip()
+        image = str(exec_cfg.get("docker_image") or DEFAULT_VLLM_DOCKER_IMAGE).strip()
         gpu_spec = str(exec_cfg.get("gpu_devices") or "0").strip()
         gpus_flag = f"device={gpu_spec}" if (gpu_spec and not gpu_spec.startswith("device=") and gpu_spec != "all") else (gpu_spec or "all")
         docker_argv = [
@@ -524,7 +525,7 @@ def build_profiler_command(spec: dict[str, Any], repo_root: Path) -> dict[str, A
         if remote_runtime not in ("docker", "nerdctl", "python"):
             remote_runtime = "docker" if bool(exec_cfg.get("remote_docker", True)) else "python"
         gpu_spec = str(exec_cfg.get("gpu_devices") or "0").strip()
-        image = str(exec_cfg.get("docker_image") or "vllm/vllm-openai:v0.31.0").strip()
+        image = str(exec_cfg.get("docker_image") or DEFAULT_VLLM_DOCKER_IMAGE).strip()
         remote_python = str(exec_cfg.get("remote_python") or "python3").strip()
         sudo_prefix = ["sudo", "-n", "--"] if exec_cfg.get("remote_sudo") is True else []
 
@@ -837,7 +838,7 @@ def save_ssh_targets(runs_root: Path, targets: list[dict[str, Any]]) -> list[dic
             "remote_repo": str(t.get("remote_repo") or "").strip()[:256],
             "remote_runtime": str(t.get("remote_runtime") or ("docker" if t.get("remote_docker", True) else "python")).strip()[:16],
             "remote_sudo": t.get("remote_sudo") is True,
-            "docker_image": str(t.get("docker_image") or "vllm/vllm-openai:v0.31.0").strip()[:128],
+            "docker_image": str(t.get("docker_image") or DEFAULT_VLLM_DOCKER_IMAGE).strip()[:128],
             "gpu_devices": str(t.get("gpu_devices") or "0").strip()[:64],
             "source": "saved",
         })

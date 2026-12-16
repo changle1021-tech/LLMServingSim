@@ -52,5 +52,5 @@ cmd=(docker run "${remove_args[@]}" --name "${VLLM_CONTAINER_NAME:-vllm_multinod
     -w /workspace --entrypoint /bin/bash
 )
 exec "${cmd[@]}" "${mount_args[@]}" "${env_args[@]}" "${rdma_args[@]}" \
-    "${VLLM_IMAGE:-vllm/vllm-openai:v0.31.0}" -c \
-    'set -e; python3 -m pip install datasets matplotlib pandas "nvidia-nccl-cu13==2.29.7" "${RAY_PACKAGE:-ray[cgraph]}"; for p in scripts/patches/*.py; do python3 "$p"; done; export PYTHONPATH="/workspace${PYTHONPATH:+:$PYTHONPATH}"; if [[ "${VLLM_RDMA:-1}" == 1 ]]; then python3 bench_multinode/rdma_multinode.py --configure-worker-env; fi; if [[ "${VLLM_DETACHED:-0}" == 1 ]]; then touch /tmp/llmsim-container-ready; exec sleep infinity; fi; exec bash'
+    "${VLLM_IMAGE:-vllm/vllm-openai:v0.35.0}" -c \
+    'set -e; python3 -m pip install datasets matplotlib pandas "${RAY_PACKAGE:-ray[cgraph]}"; for p in scripts/patches/*.py; do python3 "$p"; done; export PYTHONPATH="/workspace${PYTHONPATH:+:$PYTHONPATH}"; if [[ "${VLLM_RDMA:-1}" == 1 ]]; then python3 bench_multinode/rdma_multinode.py --configure-worker-env; fi; if [[ "${VLLM_DETACHED:-0}" == 1 ]]; then touch /tmp/llmsim-container-ready; exec sleep infinity; fi; exec bash'
