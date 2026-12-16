@@ -5,21 +5,9 @@
 # the HF model config selected at the CLI. One architecture covers
 # every size in the family (8B / 70B / 405B / ...).
 #
-# ``rotary_emb`` lists two classes because this one differs by checkpoint
-# rather than by structure: Llama 3 uses ``Llama3RotaryEmbedding`` for its
-# extended rope scaling, while Llama 1/2 and Mistral use the base
-# ``RotaryEmbedding``. Matching takes whichever the loaded checkpoint has, so
-# the catalog covers the family instead of silently measuring nothing there on
-# half of it.
-#
-# Canonical layer names mirror vLLM's attribute names (see
-# ../vllm/vllm/model_executor/models/llama.py).
-#
-# ``sequence:`` describes the ordered pipeline the simulator's
-# trace_generator walks to emit one iteration. Names must appear in
-# ``catalog`` below. TP ALLREDUCE (after ``o_proj`` / ``down_proj``)
-# and EP ALLTOALL (around ``moe``) are attached by the simulator from
-# cluster config and need not be listed here.
+# The native implementation rotates Q/K in a vLLM module in every decoder
+# layer. The Transformers implementation computes cos/sin once in LlamaModel
+# and applies them in each LlamaAttention. Measure and replay both scopes.
 
 
 blocks:
@@ -34,19 +22,55 @@ shared:
   prologue:  [embedding]
   head:      [final_layernorm, lm_head, sampler]
 
+component_layouts:
+  llama_rotary:
+    historical: native-module
+    categories: [dense]
+    sites:
+      - [shared, prologue]
+      - [shared, head]
+      - [blocks, attn, full_attention, pre_attn]
+      - [blocks, attn, full_attention, post_attn]
+    variants:
+      native-module:
+        observed:
+          prefill: [embedding, layernorm, final_layernorm, rotary_emb]
+          decode: [embedding, layernorm, final_layernorm, rotary_emb]
+          mixed: [embedding, layernorm, final_layernorm, rotary_emb]
+      transformers:
+        observed:
+          prefill: [embedding, layernorm, final_layernorm, llama_rotary_setup, llama_rotary_apply]
+          decode: [embedding, layernorm, final_layernorm, llama_rotary_setup, llama_rotary_apply]
+          mixed: [embedding, layernorm, final_layernorm, llama_rotary_setup, llama_rotary_apply]
+        replace:
+          embedding: [embedding, llama_rotary_setup]
+          rotary_emb: [llama_rotary_apply]
+
 
 catalog:
   dense:
     embedding:
       vllm: VocabParallelEmbedding
     layernorm:
-      vllm: RMSNorm
+      vllm: [RMSNorm, TPAwareRMSNorm]
       within: LlamaDecoderLayer
       tp_stable: true
+      normalization: invocations
     qkv_proj:
       vllm: QKVParallelLinear
     rotary_emb:
       vllm: [Llama3RotaryEmbedding, RotaryEmbedding]
+    llama_rotary_setup:
+      vllm: LlamaRotaryEmbedding
+      normalization: invocations
+    llama_rotary_apply:
+      callable:
+        name: llama_apply_rotary
+        kind: function
+        module: transformers.models.llama.modeling_llama
+        attribute: apply_rotary_pos_emb
+        within: LlamaAttention
+      normalization: invocations
     o_proj:
       vllm: RowParallelLinear
       within: LlamaAttention
@@ -58,8 +82,9 @@ catalog:
       vllm: RowParallelLinear
       within: LlamaMLP
     final_layernorm:
-      vllm: RMSNorm
-      within: LlamaForCausalLM
+      vllm: [RMSNorm, TPAwareRMSNorm]
+      within: [LlamaForCausalLM, LlamaModel, TransformersForCausalLM]
+      not_within: LlamaDecoderLayer
       tp_stable: true
   per_sequence:
     lm_head:
@@ -69,4 +94,7 @@ catalog:
       tp_stable: true
   attention:
     attention:
-      vllm: Attention
+      # The Transformers backend calls Attention.forward directly, bypassing
+      # module hooks. The same boundary also covers the legacy native runner.
+      callable: {name: llama_attention_forward, kind: method, owner: LlamaAttention, path: attn.forward}
+      normalization: invocations

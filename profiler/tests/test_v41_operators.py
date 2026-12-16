@@ -1,9 +1,13 @@
 import json
+import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
 
 from profiler.__main__ import build_parser
-from profiler.core.hooks.v41_acquisition import _layer_rows
+from profiler.core.hooks.v41_acquisition import _layer_rows, _routed_expert_class, require_cuda
 from profiler.core.moe_geometry import ExpertPlacement
 from profiler.core.v41_operators import compact_config, layer_plan, make_plans
 
@@ -14,6 +18,45 @@ CONFIG = json.loads((Path(__file__).resolve().parents[2] / "configs/model" / (MO
 
 def plans(*args):
     return make_plans(CONFIG, build_parser().parse_args(["v41-operators", MODEL, *args]))
+
+
+def test_cuda_admission_does_not_use_gpu_name(monkeypatch):
+    torch = SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: True))
+    vllm = SimpleNamespace()
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setitem(sys.modules, "vllm", vllm)
+    assert require_cuda() == (torch, vllm)
+    torch.cuda.is_available = lambda: False
+    with pytest.raises(RuntimeError, match="visible CUDA device"):
+        require_cuda()
+
+
+def test_selected_backend_supplies_pre_routed_experts(monkeypatch):
+    prefix = "vllm.model_executor.layers"
+    standard = object()
+    config = object()
+
+    class Modular:
+        @staticmethod
+        def activation_format():
+            return standard
+
+    class Routed(Modular):
+        @staticmethod
+        def is_supported_config(cls, cfg, weights, activations, layout):
+            assert (cls, cfg, weights, activations, layout) == (Routed, config, "mxfp4", "fp8", standard)
+            return True, None
+
+    monkeypatch.setitem(sys.modules, f"{prefix}.fused_moe.modular_kernel",
+                        SimpleNamespace(FusedMoEExpertsModular=Modular,
+                                        FusedMoEActivationFormat=SimpleNamespace(Standard=standard)))
+    monkeypatch.setitem(sys.modules, f"{prefix}.fused_moe.oracle.mxfp4",
+                        SimpleNamespace(backend_to_kernel_cls=lambda backend: [object, Routed],
+                                        _backend_activation_key=lambda backend: "fp8"))
+    monkeypatch.setitem(sys.modules, f"{prefix}.quantization.utils.quant_utils",
+                        SimpleNamespace(kMxfp4Static="mxfp4"))
+    assert _routed_expert_class(SimpleNamespace(experts_cls=object, mxfp4_backend="native"), config) is Routed
+    assert _routed_expert_class(SimpleNamespace(experts_cls=Routed, mxfp4_backend="native"), config) is Routed
 
 
 class RepresentativeLayers(unittest.TestCase):

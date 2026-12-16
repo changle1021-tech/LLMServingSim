@@ -58,6 +58,7 @@ def materialize_prefix(config, overrides):
     """
     kimi = config.get("model_type") in ("kimi_k3", "kimi_linear")
     glm = config.get("model_type") in _GLM5_NEXT_TYPES
+    minimax = config.get("model_type") in ("minimax_m3_vl", "minimax_m3")
     if (kimi or glm) and "text_config" in overrides:
         raise ValueError("Backbone overrides must be explicit top-level fields")
     result = copy.deepcopy(config)
@@ -93,6 +94,15 @@ def materialize_prefix(config, overrides):
                 index for index in inner["linear_attn_config"][name] if index <= depth]
     if isinstance(inner.get("layer_types"), list):
         inner["layer_types"] = inner["layer_types"][:depth]
+    if minimax:
+        for name in ("moe_layer_freq", "mlp_layer_types"):
+            if isinstance(inner.get(name), list):
+                inner[name] = inner[name][:depth]
+        sparse = inner.get("sparse_attention_config")
+        if isinstance(sparse, dict):
+            for name in ("sparse_attention_freq", "sparse_disable_index_value"):
+                if isinstance(sparse.get(name), list):
+                    sparse[name] = sparse[name][:depth]
     if glm:
         for name in ("mlp_layer_types", "indexer_types"):
             if isinstance(inner.get(name), list):

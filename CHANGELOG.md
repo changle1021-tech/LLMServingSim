@@ -96,6 +96,12 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
 
 ### Changed
 
+- Upgrade GPU profiling, benchmarking, container launchers, patches, and WebUI
+  defaults to target vLLM 0.35.0 (Python 3.14 / CUDA 13.2.1, Model Runner V2
+  only), removing legacy MRV1 and `mamba_cache_mode` hard dependencies and
+  adding `--block-size`, `--gpu-memory-utilization`, and extensible KV cache
+  controls. Existing profile bundles and benchmark references retain their
+  recorded versions.
 - Draw `DECAY` speculative acceptance as a prefix of the draft, the way vLLM
   accepts tokens: one uniform draw per step, so P(accepted >= i) follows the
   per-position curve. A rising or out-of-range curve is refused instead of
@@ -112,6 +118,17 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) co
 
 ### Fixed
 
+- DeepSeek-V4.1 profiling uses the available vLLM kernels on the selected CUDA
+  device and handles representative stacks without compressed KV sources.
+- Kimi-K3 profiling records the selected kernels' activation quantization and
+  validates their MXFP4 tensor layouts. Profiler launchers use caller-supplied
+  labels, and the Qwen3 parallel sweep distributes tasks across visible devices.
+- Restore Qwen3's dense down projection and Triton MoE component acquisition
+  on vLLM 0.35.0. Keep MiniMax-M3's sparse attention and MoE schedules aligned
+  when profiling a reduced decoder stack.
+- Restore Llama profiling on vLLM 0.35.0, including decoder and final
+  normalization and both scopes of the Transformers RoPE path. Bare-metal
+  installation selects matching vLLM and PyTorch CUDA builds.
 - Count each P/D request's first output token, generated on the prefill
   instance, in the generated-token totals. Requests with a single output token
   now finish there instead of transferring KV and running an empty decode step

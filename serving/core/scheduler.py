@@ -37,7 +37,8 @@ class Scheduler:
                  enable_chunked_prefill=False,
                  long_prefill_token_threshold=0, cxl_mem=0, ep_size=1, kv_cache_dtype='auto',
                  npu_memory_utilization=1.0, reserve_full_isl=True,
-                 acceptance_model=None, async_scheduling=True, native_page_pool=None):
+                 acceptance_model=None, async_scheduling=True, native_page_pool=None,
+                 model_runner=None):
         self.model = model
         self.config = get_config(model)
         self.node_id = node_id
@@ -60,22 +61,26 @@ class Scheduler:
         # request only if its whole sequence fits, not merely its first chunk.
         self.reserve_full_isl = reserve_full_isl
         # vLLM's ``need_mamba_block_aligned_split``:
-        # ``has_mamba_layers and mamba_cache_mode == "align"``, and "align" is
-        # what prefix caching selects. See ``_mamba_block_aligned_split``.
+        # enabled whenever a model has mamba/linear-attention layers and prefix
+        # caching is on (vLLM 0.31 called this ``mamba_cache_mode == "align"``;
+        # vLLM 0.35 PR #63830 removed the explicit flag and selects alignment
+        # automatically with prefix caching). See ``_mamba_block_aligned_split``.
         _stack = get_layer_stack(model) or []
         _is_hybrid = any(spec.attn == 'linear_attention' for spec in _stack)
         _is_moe = any(getattr(spec, 'mlp', None) == 'moe' for spec in _stack)
-        # vLLM's ``VllmConfig.use_v2_model_runner`` via
-        # ``_is_default_v2_model_runner_model``: V2 is the default for anything
-        # that is not MoE, except that a hybrid stack stays on V1 unless its
-        # architecture is explicitly a default-V2 one. vLLM also forces V2 for a
-        # short list of architectures
-        # (``config/vllm.py::default_v2_model_runner_architectures``); no config
-        # under ``configs/model/`` is on it, and a snapshot of a list that moves
-        # every release would drift silently, so adding one from that list means
-        # revisiting this. It matters only for ``_async_adds_a_batch``.
-        self._uses_v2_model_runner = (not self._grouped_kv if native_page_pool
-                                      else not _is_moe and not _is_hybrid)
+        # vLLM 0.35.0 removed Model Runner V1 (PR #63373), so all models run on
+        # Model Runner V2 (``model_runner="v2"``). When the caller passes an
+        # explicit or observed ``model_runner``, honor it directly. Otherwise
+        # preserve the legacy v0.28/0.31 heuristic (V2 for non-MoE non-hybrid)
+        # for historical configs that omit ``cudagraph.runner``. It matters
+        # only for ``_async_adds_a_batch`` at ``pp_size > 1``.
+        if model_runner is not None:
+            if model_runner not in ("v1", "v2"):
+                raise ValueError(f"model_runner must be 'v1' or 'v2'; got {model_runner!r}")
+            self._uses_v2_model_runner = (model_runner == "v2")
+        else:
+            self._uses_v2_model_runner = (not self._grouped_kv if native_page_pool
+                                          else not _is_moe and not _is_hybrid)
         self._needs_mamba_aligned_split = bool(enable_prefix_caching) and _is_hybrid
         if self._needs_mamba_aligned_split and not enable_chunked_prefill:
             # vLLM asserts this, in the same block that picks "align"
@@ -424,8 +429,10 @@ class Scheduler:
         """Clip a prefill chunk so it ends where the mamba state can be cached.
 
         vLLM's ``Scheduler._mamba_block_aligned_split``, which runs whenever a
-        model has mamba layers and prefix caching is on -- that pair is what
-        selects ``mamba_cache_mode "align"``. The invariant it protects: state
+        model has mamba/linear-attention layers and prefix caching is on
+        (selected automatically in vLLM 0.35 after ``--mamba-cache-mode`` was
+        removed, and via ``mamba_cache_mode == "align"`` in earlier releases).
+        The invariant it protects: state
         slot *p* holds the state after exactly ``(p + 1) * block_size`` tokens,
         and state is only written at a chunk end, so **a chunk end must be
         block aligned** or the slot holds a state no position can name.

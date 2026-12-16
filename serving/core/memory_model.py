@@ -1469,6 +1469,18 @@ def calculate_sizes(model, layer_name, length, kv_len=None, pim=False, parallel=
         output_size = length * (q_dim + kv_dim) // p * fp
 
     # ----------------- RoPE & Attention Core -----------------
+    elif layer_name == "llama_rotary_setup":
+        # The Transformers implementation builds one shared cos/sin pair.
+        input_size = length * 8  # int64 position IDs
+        weight_size = (head_dim // 2) * 4  # fp32 inverse frequencies
+        output_size = 2 * length * head_dim * fp
+
+    elif layer_name == "llama_rotary_apply":
+        local_heads = n_head // p + max(1, kv_head // p)
+        output_size = local_heads * length * head_dim * fp
+        input_size = output_size + 2 * length * head_dim * fp
+        weight_size = 0
+
     elif layer_name == "rotary_emb":
         # MLA rotates only the rope half of Q and the single shared K rope
         # vector (the rest of K lives compressed in the latent), so it is

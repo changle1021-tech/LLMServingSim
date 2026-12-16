@@ -219,8 +219,9 @@ _DEFAULT_BLOCK_SIZE = 16
 def _resolve_block_size(instance, args):
     """This instance's KV block size: explicit, else the profiled one, else 16.
 
-    vLLM takes a block size as a **floor and an alignment unit**, not as the
-    answer. ``platforms/interface.py`` computes
+    vLLM 0.35 defaults to 64 on CUDA (16 on ROCm and earlier CUDA releases)
+    and treats a block size as a **floor and an alignment unit**, not as the
+    final answer. ``platforms/interface.py`` computes
     ``alignment = max(min(backend.get_supported_kernel_block_sizes()),
     cache_config.block_size)``, derives the smallest multiple of it whose
     attention page covers one mamba page, and raises ``block_size`` to that if
@@ -231,10 +232,11 @@ def _resolve_block_size(instance, args):
     That is why this reads the number back out of the profile bundle rather
     than recomputing it: the bundle records what the engine settled on for the
     block size the *profiler* was run with, which is the configuration the
-    latencies were measured under. An explicit value that disagrees is not
-    wrong to allow -- studying a hypothetical block size is a legitimate thing
-    to simulate -- but it no longer matches the measurement, so it is said out
-    loud.
+    latencies were measured under. The fallback ``_DEFAULT_BLOCK_SIZE`` (16)
+    is used only for legacy bundles predating ``engine_resolved.block_size``.
+    An explicit value that disagrees is not wrong to allow -- studying a
+    hypothetical block size is a legitimate thing to simulate -- but it no
+    longer matches the measurement, so it is said out loud.
     """
     explicit = instance.get("block_size", args.block_size)
     variant = resolve_variant(get_config(instance["model_name"]))
@@ -412,6 +414,9 @@ def _build_instance_runtime_configs(instances, args, dtype_to_bits):
         cfg["cudagraph"] = resolve_graph_config(
             options, cfg["max_num_seqs"], cfg["max_num_batched_tokens"],
             cfg["num_speculative_tokens"], instance.get("tp_size", 1), capability)
+        cfg["explicit_model_runner"] = (
+            cfg["cudagraph"].runner if isinstance(options, dict) and "runner" in options else None
+        )
         graph = cfg["cudagraph"]
         log = get_logger("CUDAGraph")
         log.info("Instance %s graph contract: mode=%s, capture_sizes=%s, "
@@ -788,6 +793,7 @@ def main():
             native_page_pool=inst_cfg["native_page_pool"],
             acceptance_model=_build_acceptance_model(
                 instance["model_name"], inst_cfg, instance["node_id"], instance_id),
+            model_runner=inst_cfg.get("explicit_model_runner"),
         ))
 
     # The derived KV capacity, not the utilization fraction, is what decides

@@ -85,7 +85,7 @@ def verify_block_rows(block_table, rows, expected):
         raise ValueError('State block table omits a request')
 
 
-# Exact union of the 0.28/0.31 ordinary GDN dataclass field sets. A recurrent
+# Exact union of the 0.28/0.31/0.35 ordinary GDN dataclass field sets. A recurrent
 # backend adding checkpoint/RecoverSSM fields must not silently inherit this
 # contract just because it also exposes a query-start vector.
 KNOWN_FIELDS = frozenset('''num_prefills num_prefill_tokens num_decodes num_decode_tokens
@@ -185,22 +185,19 @@ def verify_final_state(metadata, expected, geometry_rows):
 class RecurrentMetadataGuard:
     """Untimed builder/update provenance and per-layer final metadata checks."""
     def __init__(self, runner, shot):
-        from vllm.v1.kv_cache_interface import MambaSpec, UniformTypeKVCacheSpecs
-        from .cache_pages import allocate_shot_blocks
+        from vllm.v1.kv_cache_interface import MambaSpec
+        from .cache_pages import allocate_shot_blocks, effective_mamba_cache_mode, group_layer_specs
         self.runner, self.shot = runner, shot
         self.layer_group, self.group_records = {}, {}
         self.provenance, self.checked, self.patched = {}, set(), []
         allocation = allocate_shot_blocks(shot, runner)
         for index, group in enumerate(runner.kv_cache_config.kv_cache_groups):
-            specs = (group.kv_cache_spec.kv_cache_specs if
-                     isinstance(group.kv_cache_spec, UniformTypeKVCacheSpecs) else
-                     {name: group.kv_cache_spec for name in group.layer_names})
-            for name, spec in specs.items():
+            for name, spec in group_layer_specs(group).items():
                 if isinstance(spec, MambaSpec):
                     self.layer_group[name] = index
                     self.group_records[index] = [RequestState(q, h, tuple(ids[index]))
                         for (q, h), ids in zip(shot.requests, allocation)]
-        if self.layer_group and runner.vllm_config.cache_config.mamba_cache_mode != 'none':
+        if self.layer_group and effective_mamba_cache_mode(runner.vllm_config.cache_config) != 'none':
             raise ValueError('Recurrent warmup verification currently certifies cache mode none only')
 
     def _remember(self, metadata, group, rows):

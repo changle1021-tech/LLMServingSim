@@ -28,6 +28,7 @@ import datetime
 import hashlib
 import json
 import logging
+import math
 import os
 from pathlib import Path
 
@@ -52,6 +53,17 @@ def _positive_int(value: str) -> int:
     if result <= 0:
         raise argparse.ArgumentTypeError('must be a positive integer')
     return result
+
+
+def _memory_utilization(value: str) -> float:
+    result = float(value)
+    if not math.isfinite(result) or not (0.0 < result <= 1.0):
+        raise argparse.ArgumentTypeError('must be a finite float in (0, 1]')
+    return result
+
+
+def _utc_now() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None).isoformat() + "Z"
 
 
 def register_args(p: argparse.ArgumentParser) -> None:
@@ -94,6 +106,25 @@ def register_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--kv-cache-dtype", default="auto",
                    dest="kv_cache_dtype",
                    help="vLLM kv_cache_dtype.")
+    p.add_argument("--block-size", type=_positive_int, default=None,
+                   dest="block_size",
+                   help="vLLM KV cache block size in tokens. Unset uses vLLM's "
+                        "platform default (64 on CUDA in vLLM 0.35; pass "
+                        "--block-size 16 to reproduce legacy 16-token paging).")
+    p.add_argument("--gpu-memory-utilization", type=_memory_utilization, default=None,
+                   dest="gpu_memory_utilization",
+                   help="Optional vLLM gpu_memory_utilization in (0, 1]. Leave "
+                        "unset on vLLM 0.35 to let extensible KV cache size "
+                        "capacity from post-warmup free memory (default 1.0).")
+    p.add_argument("--enable-extensible-kv-cache",
+                   action=argparse.BooleanOptionalAction,
+                   default=None,
+                   dest="enable_extensible_kv_cache",
+                   help="Override vLLM 0.35+'s extensible KV cache. Unset keeps "
+                        "vLLM's default (enabled on CUDA/ROCm unless "
+                        "--kv-cache-memory-bytes is set). Pass "
+                        "--no-enable-extensible-kv-cache to revert to legacy "
+                        "pre-profiling estimation.")
     p.add_argument("--kv-cache-memory-bytes", type=_positive_int, default=None,
                    help="Explicit per-GPU KV cache budget. Use for capacity-matched "
                         "controls; verify kv_cache.capacity.per_engine in meta.json. "
@@ -303,6 +334,17 @@ async def _drive(args: argparse.Namespace, requests: list[dict], output_dir: Pat
         pass_config=PassConfig(fuse_allreduce_rms=False, fuse_gemm_comms=False),
         cudagraph_capture_sizes=[1,2,4,8,16,24,32,40,48,56,64,72,80,88,96,104,112,120,128,136,144,152,160,168,176,184,192,200,208,216,224,232,240,248,256,512,1024,2048],
     )
+    from profiler.core.config import apply_extensible_kv_cache_policy
+
+    cache_overrides = {}
+    if args.block_size is not None:
+        cache_overrides["block_size"] = args.block_size
+    if args.gpu_memory_utilization is not None:
+        cache_overrides["gpu_memory_utilization"] = args.gpu_memory_utilization
+    apply_extensible_kv_cache_policy(
+        cache_overrides, args.enable_extensible_kv_cache, default=None
+    )
+
     engine_args = AsyncEngineArgs(
         model=args.model,
         tensor_parallel_size=args.tensor_parallel_size,
@@ -322,6 +364,7 @@ async def _drive(args: argparse.Namespace, requests: list[dict], output_dir: Pat
         enforce_eager=args.enforce_eager,
         worker_extension_cls='bench.core.execution_metadata.ExecutionObserver',
         disable_log_stats=False,
+        **cache_overrides,
         **spec_kwargs,
     )
     engine_kwargs_for_meta = _engine_kwargs_for_meta(engine_args)
@@ -352,7 +395,7 @@ async def _drive(args: argparse.Namespace, requests: list[dict], output_dir: Pat
         engine.shutdown()
         raise SystemExit(f"vLLM resolved {variable}, which varies the draft count "
                          f"per step; bench records a fixed draft length only")
-    started_at = datetime.datetime.utcnow().isoformat() + "Z"
+    started_at = _utc_now()
     try:
         execution = await capture_execution(engine)
     except BaseException:
@@ -377,7 +420,7 @@ async def _drive(args: argparse.Namespace, requests: list[dict], output_dir: Pat
             dataset_hash=_hash_file(Path(args.dataset)),
             num_requests=0,
             started_at=started_at,
-            finished_at=datetime.datetime.utcnow().isoformat() + "Z",
+            finished_at=_utc_now(),
             tick_seconds=args.tick_seconds,
             kv_cache=kv_cache,
             hardware=_hardware_facts(),
@@ -416,7 +459,7 @@ async def _drive(args: argparse.Namespace, requests: list[dict], output_dir: Pat
         with log.stage("Shutting AsyncLLM down"):
             engine.shutdown()
 
-    finished_at = datetime.datetime.utcnow().isoformat() + "Z"
+    finished_at = _utc_now()
 
     # ------------------------------------------------------------------
     # Persist outputs.
@@ -559,7 +602,9 @@ def _engine_kwargs_for_meta(engine_args) -> dict:
         "model", "tensor_parallel_size", "data_parallel_size",
         "enable_expert_parallel", "max_num_seqs", "max_num_batched_tokens",
         "disable_custom_all_reduce",
-        "max_model_len", "dtype", "kv_cache_dtype", "kv_cache_memory_bytes", "seed", "load_format",
+        "max_model_len", "dtype", "kv_cache_dtype", "block_size",
+        "gpu_memory_utilization", "enable_extensible_kv_cache",
+        "kv_cache_memory_bytes", "seed", "load_format",
         # Recorded for the same reason load_format is: a run booted from a
         # tokenizer-less config directory should never be mistaken for one
         # booted from the real checkpoint.
@@ -714,6 +759,7 @@ def _kv_cache_facts(engine, ready_capture=None) -> dict:
         "num_cpu_blocks": getattr(cache, "num_cpu_blocks", None),
         "block_size": block_size,
         "gpu_memory_utilization": getattr(cache, "gpu_memory_utilization", None),
+        "enable_extensible_kv_cache": getattr(cache, "enable_extensible_kv_cache", None),
         "enable_prefix_caching": getattr(cache, "enable_prefix_caching", None),
         "kv_cache_memory_bytes": getattr(cache, "kv_cache_memory_bytes", None),
         "capacity": capacity,

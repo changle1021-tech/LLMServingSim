@@ -61,7 +61,11 @@ LLMServingSim/
 - **Per-layer stack resolution**: `profiler/core/stack.py` resolves per-layer block composition from the checkpoint config and is imported by both `profiler/` and `serving/`. Never resolve per-layer properties (e.g., dense vs MoE) once per model.
 - **CPU-safe shared helpers**: `profiler/core/stack.py`, `catalog_path.py`, `profiler/models/*.yaml`, `profiler/perf/`, and attention/skew/MoE contract helpers are direct simulator inputs and must remain importable on CPU without vLLM/GPU dependencies.
 - **Live profile trees & non-overlap**: write catalogs from live profile dumps (not vLLM source alone). Kineto CUDA activities supply latency; CPU ops establish launch ownership only. Reject overlapping CUDA activity across canonical bindings (e.g., exclude bound sub-modules from `*_glue` wildcards).
+- **Llama RoPE**: select the component layout from live profile scopes. The Transformers backend records shared cos/sin preparation in the prologue and the Q/K rotation in each decoder layer. Measure layout members at each TP degree.
 - **Single-GPU TP emulation**: profiler boots with `tensor_parallel_size=1` and emulates per-rank shapes via `hf_overrides` (preserving native `head_dim` and sharding `dense_intermediate_size`). Collective timings come from ASTRA-Sim.
+- **Acquisition hardware**: use free-form output labels and let vLLM resolve kernels on the visible device. Validate runtime dtype and kernel interfaces without gating execution on a GPU product name.
+- **Native MoE activation layout**: the modular and live adapters pass standard token rows. Use vLLM's activation-format compatibility rule when available so kernels that accept standard rows through `PaddedStandard` are admitted.
+- **MiniMax-M3 reduced depth**: truncate the decoder's MoE and sparse attention schedules together when materializing the source config. Transformers derives its validated layer types from these lists.
 - **Model configs (`configs/model/{org}/{model}.json`)**: retain the native wrapper structure expected by the checkpoint's HF config class (`get_source_config` vs flattened deep-copied `get_config`). Do not flatten/prune families by analogy.
 
 ### Simulator, Scheduler & Memory (`serving/`)
@@ -114,7 +118,7 @@ LLMServingSim/
 - **Working directory**: run `python -m serving` from the repository root with **repo-relative** dataset paths (the loader prepends `../` after chdir to `astra-sim/`). Pass an absolute path for `--inputs-root`.
 - **Containers**:
   - Simulator (CPU): `scripts/docker-sim.sh` (mounts repo at `/app/LLMServingSim`, builds via `scripts/compile.sh`).
-  - vLLM (GPU): `scripts/docker-vllm.sh` (`vllm/vllm-openai:v0.31.0`, mounts repo at `/workspace`; set `VLLM_GPUS='"device=2,3"'` to restrict GPUs; export `HF_TOKEN` for gated models).
+  - vLLM (GPU): `scripts/docker-vllm.sh` (`vllm/vllm-openai:v0.35.0`, Python 3.14 / CUDA 13.2.1, Model Runner V2 only; mounts repo at `/workspace`; set `VLLM_GPUS='"device=2,3"'` to restrict GPUs; export `HF_TOKEN` for gated models). Profiler opts out of extensible KV cache automatically during eager runs when supported and derives Mamba state cache mode from `enable_prefix_caching` when `CacheConfig.mamba_cache_mode` is absent (vLLM PR #63830).
   - Use `scripts/monitor_run.py` for bounded long runs (RSS/memory/timeout guards).
 - **Regression & validation commands**:
   1. `./serving/validate.sh` — run after every change touching `serving/` or shared `profiler/` helpers (`--clocks-only`, `--list`, `--update`). Checks exact deterministic clocks (`serving/validate-baselines.txt`) and `bench/examples` md5s.

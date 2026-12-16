@@ -18,11 +18,6 @@ SOURCE_ELEMENTS = 4 * 1024**2
 LOW, HIGH, SEED = -0.001, 0.001, 1234
 MAX_SECONDS = 600
 RECEIPT = "_profiler_dummy_weights"
-MOE_CLASSES = {
-    "DEEPGEMM_MXFP4": "vllm.model_executor.layers.fused_moe.experts.deep_gemm_moe.DeepGemmFP4Experts",
-}
-
-
 def class_name(value):
     cls = value if isinstance(value, type) else type(value)
     return cls.__module__ + "." + cls.__name__
@@ -107,8 +102,8 @@ def collect_plan(model):
         method = getattr(layer, "quant_method", None)
         if type(method) is Mxfp4MoEMethod:
             backend = method.mxfp4_backend.name
-            if backend not in MOE_CLASSES or class_name(method.experts_cls) != MOE_CLASSES[backend]:
-                raise ValueError("Unreviewed native MXFP4 backend/class; no fallback")
+            if method.experts_cls is None:
+                raise ValueError("The selected MXFP4 method has no native expert implementation")
             cfg = method.moe
             if (cfg.moe_backend != "auto" or cfg.has_bias or cfg.activation != MoEActivation.SITU
                     or cfg.w13_num_shards != 2 or cfg.in_dtype != torch.bfloat16
@@ -133,7 +128,7 @@ def collect_plan(model):
             if (e != cfg.num_experts or h != cfg.hidden_dim
                     or i != cfg.intermediate_size_per_partition
                     or i * cfg.tp_size != cfg.intermediate_size
-                    or layer.params_dtype != torch.bfloat16 or h % 128 or i % 128):
+                    or layer.params_dtype != torch.bfloat16 or h % 32 or i % 32):
                 raise ValueError("Native allocation differs from exact per-rank expert geometry")
             expected = (("w13_weight", "w13_weight_scale", (e, 2*i, h//2)),
                         ("w2_weight", "w2_weight_scale", (e, h, i//2)))
@@ -152,7 +147,7 @@ def collect_plan(model):
             contracts[name] = dict(kind="moe", backend=backend,
                 experts_class=class_name(method.experts_cls), method_class=class_name(method),
                 physical_experts=e, logical_hidden=h, logical_intermediate=i,
-                activation="SITU", activation_quantization="dynamic_fp8_group128",
+                activation="SITU",
                 backend_forced=False, live_execution_verified=False)
         elif isinstance(layer, LinearBase):
             if (type(method) is not UnquantizedLinearMethod
@@ -375,31 +370,31 @@ def preparation_facts(model):
         kernel = method.moe_kernel
         quant = method.moe_quant_config
         if (class_name(method) != contract["method_class"]
-                or method.mxfp4_backend.name != "DEEPGEMM_MXFP4"
+                or method.mxfp4_backend.name != contract["backend"]
                 or method.moe.moe_backend != "auto" or kernel is None
                 or class_name(kernel.fused_experts) != contract["experts_class"]):
             raise ValueError("Native MXFP4 postload backend differs from preparation")
-        if (quant is None or str(quant.weight_quant_dtype) != "mxfp4"
-                or quant.quant_dtype != torch.float8_e4m3fn or quant.block_shape != [128, 128]):
-            raise ValueError("Native MXFP4 postload activation/weight quantization differs")
-        e, h, i = (contract[k] for k in ("physical_experts", "logical_hidden", "logical_intermediate"))
-        expected = {
-            "w13_weight": ((e, 2*i, h//2), torch.uint8, (i*h, h//2, 1)),
-            "w2_weight": ((e, h, i//2), torch.uint8, (h*i//2, i//2, 1)),
-            "w13_weight_scale": ((e, 2*i, h//128), torch.int32, (2*i*h//128, 1, 2*i)),
-            "w2_weight_scale": ((e, h, i//128), torch.int32, (h*i//128, 1, h)),
-        }
+        if quant is None or str(quant.weight_quant_dtype) != "mxfp4":
+            raise ValueError("Native postload method did not expose MXFP4 weight quantization")
         tensors = {}
-        for key, (shape, dtype, stride) in expected.items():
+        storages = set()
+        for key in ("w13_weight", "w2_weight", "w13_weight_scale", "w2_weight_scale"):
             tensor = getattr(layer, key)
-            if (tuple(tensor.shape) != shape or tensor.dtype != dtype or tuple(tensor.stride()) != stride
-                    or tensor.storage_offset() != 0 or tensor.device.type != "cuda"
-                    or tensor.untyped_storage().nbytes() != math.prod(shape)*tensor.element_size()):
-                raise ValueError("Native MXFP4 postload tensor layout differs: " + name + "." + key)
-            tensors[key] = dict(shape=list(shape), dtype=str(dtype), stride=list(stride),
-                                storage_bytes=tensor.untyped_storage().nbytes())
+            if (not isinstance(tensor, torch.Tensor) or tensor.layout != torch.strided
+                    or tensor.device != layer.w13_weight.device or tensor.device.type != "cuda"
+                    or not tensor.numel()):
+                raise ValueError("Cannot size native MXFP4 postload tensor: " + name + "." + key)
+            storage = tensor.untyped_storage()
+            if storage.data_ptr() in storages or torch._debug_has_internal_overlap(tensor) == 1:
+                raise ValueError("Aliased native MXFP4 postload tensor: " + name + "." + key)
+            storages.add(storage.data_ptr())
+            tensors[key] = dict(shape=list(tensor.shape), dtype=str(tensor.dtype),
+                                stride=list(tensor.stride()), storage_bytes=storage.nbytes())
         observations.append(dict(path=name, method=class_name(method),
-            backend=method.mxfp4_backend.name, experts=class_name(kernel.fused_experts), tensors=tensors))
+            backend=method.mxfp4_backend.name, experts=class_name(kernel.fused_experts),
+            activation_quantization=dict(dtype=str(quant.quant_dtype) if quant.quant_dtype is not None else None,
+                                         block_shape=quant.block_shape),
+            tensors=tensors))
     for row in receipt["ordinary_linear_records"]:
         layer = modules[row["name"]]
         if (class_name(layer.quant_method) != row["method_class"]

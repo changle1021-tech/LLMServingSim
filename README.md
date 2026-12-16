@@ -24,7 +24,7 @@
 | 场景 | 硬件与系统要求 |
 | --- | --- |
 | 运行仿真 / 启动 WebUI / 对比已有 Bench 记录 | **仅需 CPU**，Linux（x86_64 / arm64，Windows 可用 WSL2），Docker 或本机环境，建议内存 16 GB+ |
-| 采集新硬件或新模型性能（Profiler）/ 实机跑 vLLM Bench | 额外需要 NVIDIA GPU + NVIDIA Container Toolkit + 兼容 CUDA 13 的驱动（默认镜像 `vllm/vllm-openai:v0.31.0`），建议内存 32 GB+ |
+| 采集新硬件或新模型性能（Profiler）/ 实机跑 vLLM Bench | 额外需要 NVIDIA GPU + NVIDIA Container Toolkit + 兼容 CUDA 13.2 的驱动（默认镜像 `vllm/vllm-openai:v0.35.0`），建议内存 32 GB+ |
 
 > 仓库已内置 `H100`、`RTXPRO6000`、`RTX4090` 的性能数据，直接运行仿真无需 GPU。
 
@@ -206,9 +206,13 @@ ls -l \
 # 可通过 VLLM_GPUS 指定 GPU，访问受限模型时可先 export HF_TOKEN=...
 VLLM_GPUS='"device=0,1"' ./scripts/docker-vllm.sh
 
-# 方式 2：宿主机裸机安装（基于 uv 创建 Python 3.12 .venv）
+# 方式 2：宿主机裸机安装（基于 uv 创建 Python 3.14 .venv）
 ./scripts/install-vllm.sh
 ```
+
+裸机安装会配对 vLLM 和 PyTorch 的 CUDA 构建。版本选项见 [GPU 环境安装指南](docs/docs/getting-started/installation/vllm.mdx)。
+
+使用 Colab T4 测试采集流程时，支持 FP16 的模型可显式传入 `--dtype float16`。默认 BF16 数据需要支持 BF16 的 GPU。
 
 ---
 
@@ -429,8 +433,8 @@ python3 scripts/comm-plots.py astra-sim/inputs/runs/ns3_clos_demo/ns3/output
 仓库 `profiler/perf/` 已内置 `H100`、`RTXPRO6000`、`RTX4090` 下的多款模型性能数据（包括 Llama-3.1-8B、Qwen3-32B、Qwen3-30B-A3B、Qwen3.8-27B、DeepSeek-V3.2-Exp、DeepSeek-V4.1-Flash、GLM-5、GLM-5.3-Flash、MiniMax-M3 等）。如需采集新模型或新硬件，在 vLLM GPU 容器中运行：
 
 ```bash
-# 方式 1：编辑并运行模板脚本
-./profiler/profile.sh
+# 方式 1：编辑模板脚本里的模型，用自选标签命名采集输出
+HARDWARE=my_gpu ./profiler/profile.sh
 
 # 方式 2：直接调用 CLI
 python3 -m profiler profile meta-llama/Llama-3.1-8B --hardware H100 --tp 1,2

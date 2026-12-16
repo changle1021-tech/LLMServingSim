@@ -8,7 +8,7 @@
 bench_multinode/
 ├── __main__.py                 # python -m bench_multinode {run,validate}
 ├── bench_multinode.sh          # host wrapper for run / validate
-├── docker_multinode.sh         # optional vLLM 0.31 container with host networking
+├── docker_multinode.sh         # optional vLLM 0.35 container with host networking
 ├── ray_multinode.sh            # head / worker / status Ray helper
 ├── rdma_multinode.py           # GPU-to-RDMA affinity and local NIC setup
 └── core/                       # independent _multinode.py runner and helpers

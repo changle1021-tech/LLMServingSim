@@ -235,7 +235,8 @@ def _kv_group_block_sizes(model_runner) -> list[int]:
     if kv_cache_config is not None:
         groups = getattr(kv_cache_config, "kv_cache_groups", None)
         if groups:
-            return [int(g.kv_cache_spec.block_size) for g in groups]
+            return [int(g.block_size if hasattr(g, "block_size")
+                        else g.kv_cache_spec.block_size) for g in groups]
 
     # Legacy fallback: the V1 runner's persistent input batch. ``block_size``
     # there is the *kernel* block size, which equals the manager's only when

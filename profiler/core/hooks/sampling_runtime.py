@@ -30,9 +30,10 @@ def _support_name(value):
 def _attention_support(runner, identity):
     """Query existing builders; never build metadata or resolve/capture graphs.
 
-    vLLM 0.31 v1/worker/gpu/attn_utils.py::get_attn_cg_support uses
-    each group's first builder and the group's original KV spec. V2 then
-    narrows that result with model_state.get_additional_cg_support().
+    vLLM 0.31/0.35 v1/worker/gpu/attn_utils.py::get_attn_cg_support uses
+    each group's first builder and the group's original KV spec. Model Runner
+    V2 (the sole GPU runner in v0.35+) then narrows that result with
+    model_state.get_additional_cg_support().
     """
     groups = getattr(runner, 'attn_groups', None)
     if not groups or any(not group_list for group_list in groups):
@@ -46,7 +47,8 @@ def _attention_support(runner, identity):
     if not supports:
         raise ValueError('No acquisition attention builders were observed')
     if identity == 'v2':
-        extra, _backend = runner.model_state.get_additional_cg_support()
+        additional = runner.model_state.get_additional_cg_support()
+        extra = additional[0] if isinstance(additional, tuple) else additional
         supports.append(_support_name(extra))
     elif identity != 'v1':
         raise ValueError('Unknown runner cannot establish additional graph restrictions')

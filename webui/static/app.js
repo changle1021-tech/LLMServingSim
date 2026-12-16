@@ -49,7 +49,7 @@ import * as kvPlayback from "./kv-playback.mjs";
     reserve_full_isl: "仅当整个输入序列都能放入 KV Cache 时才准入请求，防止分块预填充过度准入导致显存抖动（默认开启）。",
     async_scheduling: "异步调度：在当前批次执行期间提前组装下一批次（默认开启，与 vLLM 异步调度行为对齐）。",
     npu_memory_utilization: "单实例可用于权重与 KV Cache 的显存比例上限（对应 vLLM 的 --gpu-memory-utilization，默认 0.9）。",
-    block_size: "KV Cache 块大小（单位：token）；留空则自动读取 profile 元数据中的默认值（通常为 16）。",
+    block_size: "KV Cache 块大小（单位：token）；留空则自动读取 profile 元数据中的默认值（vLLM 0.35 默认为 64，历史 0.31 为 16）。",
     output: "逐请求延迟指标（TTFT/TPOT/ITL）输出 CSV 路径；通过 WebUI 运行时会自动保存到本次任务目录。",
     run_id: "本次仿真的唯一 ID（用于 astra-sim/inputs/runs/<run-id>）；WebUI 提交时会自动生成。",
     inputs_root: "自定义生成的 ASTRA-Sim 输入文件根目录（绝对路径）；默认写入 astra-sim/inputs/runs/<run-id>。",
@@ -4005,7 +4005,7 @@ import * as kvPlayback from "./kv-playback.mjs";
       exec: {
         mode: execMode,
         gpu_devices: ($("#prof-gpu-devices").value || "").trim(),
-        docker_image: ($("#prof-docker-image").value || "").trim() || "vllm/vllm-openai:v0.31.0",
+        docker_image: ($("#prof-docker-image").value || "").trim() || "vllm/vllm-openai:v0.35.0",
         hf_token: ($("#prof-hf-token").value || "").trim(),
         ssh_target: ($("#prof-ssh-target").value || "").trim(),
         ssh_port: parseInt($("#prof-ssh-port").value, 10) || 22,
@@ -4447,7 +4447,7 @@ import * as kvPlayback from "./kv-playback.mjs";
       if (t.remote_repo) $("#prof-ssh-repo").value = t.remote_repo;
       $("#prof-ssh-docker").value = t.remote_runtime || (t.remote_docker === false ? "python" : "docker");
       $("#prof-ssh-sudo").checked = t.remote_sudo === true;
-      $("#prof-docker-image").value = t.docker_image || "vllm/vllm-openai:v0.31.0";
+      $("#prof-docker-image").value = t.docker_image || "vllm/vllm-openai:v0.35.0";
       $("#prof-gpu-devices").value = t.gpu_devices || "0";
       refreshProfilerCommandPreview();
     });
@@ -4497,7 +4497,7 @@ import * as kvPlayback from "./kv-playback.mjs";
         remote_repo: ($("#prof-ssh-repo").value || "").trim(),
         remote_runtime: $("#prof-ssh-docker").value,
         remote_sudo: $("#prof-ssh-sudo").checked,
-        docker_image: ($("#prof-docker-image").value || "").trim() || "vllm/vllm-openai:v0.31.0",
+        docker_image: ($("#prof-docker-image").value || "").trim() || "vllm/vllm-openai:v0.35.0",
         gpu_devices: ($("#prof-gpu-devices").value || "").trim() || "0",
         source: "saved",
       };

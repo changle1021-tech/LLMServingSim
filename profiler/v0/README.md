@@ -30,8 +30,8 @@ as described in `docker.sh`.
 ### 2. Profile layers and attention
 
 ```bash
-./profile_layers.sh    # Measures compute latency for non-attention layers
-./profile_attn.sh      # Measures attention latency across batch sizes and sequence lengths
+HARDWARE=my_gpu ./profile_layers.sh
+HARDWARE=my_gpu ./profile_attn.sh
 ```
 
 To reduce profiling time and memory usage, decrease the number of layers via `--num-layer`
@@ -46,6 +46,8 @@ For power measurement, we provide example scripts under `profiler/power/` that u
 ./profiler/power/profile_gpu_power.sh      # GPU power via nvidia-smi
 ./profiler/power/profile_server_power.sh   # System-level power via ipmitool
 ```
+
+Set `GPU_IDS` to limit GPU power sampling to selected `nvidia-smi` device IDs.
 
 Power profiling results are used by LLMServingSim's power model when a cluster config with
 power settings is provided (e.g., `cluster_config/single_node_power_instance.json`).
@@ -89,6 +91,6 @@ Model-specific profiling code is located in `models/`:
 ## Adding a new model or hardware
 
 1. Add a model profiling script in `models/` following the existing examples.
-2. Set the target hardware name and model identifier in the profiling shell scripts.
+2. Set the output label with `HARDWARE` and the model identifier in the profiling shell scripts.
 3. Run the profiling and predictor build steps above.
 4. Create a `cluster_config` entry referencing the new hardware name.

@@ -14,8 +14,10 @@ not be used as a replacement for the profiler's CUDA-activity collector.
 
 Off unless `VLLM_STEP_SHAPE_LOG` is set, so the patch is inert in an image.
 
-Both registered runner sources are patched: `v1/worker/gpu_model_runner.py`
-and `v1/worker/gpu/model_runner.py`. vLLM 0.31.0 can select either at runtime.
+Patches Model Runner V2 (`v1/worker/gpu/model_runner.py`), which is the sole
+GPU model runner in vLLM 0.35.0+ (Model Runner V1 was removed in vLLM PR
+#63373). If an older installation also ships `v1/worker/gpu_model_runner.py`,
+that legacy runner is patched as well so older environments stay supported.
 Python execute_model entry still runs when model work uses CUDA graph replay.
 
 Shape comes from the scheduler output rather than the batch:
@@ -66,7 +68,7 @@ def patch_file(path):
         return "already patched"
     lines = src.split("\n")
     for i, line in enumerate(lines):
-        if line.strip() != "def execute_model(":
+        if not line.strip().startswith("def execute_model("):
             continue
         # Walk to the end of the signature and insert straight after it. A
         # docstring below becomes a bare string statement, which is harmless.
@@ -79,22 +81,34 @@ def patch_file(path):
     return "no execute_model found"
 
 
+def patch_root(root: Path) -> int:
+    # Model Runner V2 is the sole GPU runner in vLLM 0.35.0+ (V1 was removed
+    # in upstream PR #63373). Keep legacy V1 optional so older builds still
+    # work while v0.35+ does not fail container startup.
+    targets = [
+        (root / "v1" / "worker" / "gpu" / "model_runner.py", True),   # V2 (required)
+        (root / "v1" / "worker" / "gpu_model_runner.py", False),      # V1 (optional, pre-0.35)
+    ]
+    rc = 0
+    for t, required in targets:
+        if not t.exists():
+            if required:
+                print("[step-shape-log] missing required %s" % t, file=sys.stderr)
+                rc = 1
+            else:
+                print("[step-shape-log] %s not present (MRV1 removed in v0.35+); skipping" % t.name)
+            continue
+        status = patch_file(t)
+        print("[step-shape-log] %s: %s" % (t.name, status))
+        if status != "already patched" and not status.startswith("patched "):
+            rc = 1
+    return rc
+
+
 def main():
     import vllm
 
-    root = Path(vllm.__file__).parent
-    targets = [
-        root / "v1" / "worker" / "gpu_model_runner.py",       # V1
-        root / "v1" / "worker" / "gpu" / "model_runner.py",   # V2
-    ]
-    rc = 0
-    for t in targets:
-        if not t.exists():
-            print("[step-shape-log] missing %s" % t)
-            rc = 1
-            continue
-        print("[step-shape-log] %s: %s" % (t.name, patch_file(t)))
-    return rc
+    return patch_root(Path(vllm.__file__).parent)
 
 
 if __name__ == "__main__":

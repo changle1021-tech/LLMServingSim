@@ -32,6 +32,7 @@ from profiler.core.config import (
     HOST_ENGINE_DEFAULTS,
     SHARD_FIELDS,
     ProfileArgs,
+    apply_extensible_kv_cache_policy,
     probe_linear_attn_chunk,
     probe_moe_params,
 )
@@ -305,6 +306,8 @@ def _materialize_config(
     schedule_keys = ("linear_attn_config", "layer_types")
     if glm:
         schedule_keys += ("mlp_layer_types", "indexer_types")
+    if written.get("model_type") in ("minimax_m3_vl", "minimax_m3"):
+        schedule_keys += ("moe_layer_freq", "mlp_layer_types", "sparse_attention_config")
     for key in schedule_keys:
         if key in overrides and key in native_text:
             overrides[key] = copy.deepcopy(native_text[key])
@@ -399,6 +402,9 @@ def spin_up(
     overrides = _private_engine_overrides(engine_overrides)
     kwargs = fuse_engine_kwargs(args, tp, stack_axes, native_profile=native_profile)
     kwargs.update(overrides)
+    apply_extensible_kv_cache_policy(
+        kwargs, args.enable_extensible_kv_cache, default=False
+    )
     from .hooks.dummy_weights import validate_execution_scope
     validate_execution_scope(args.model_config, tp=tp, moe_ep=1,
                              profile_mtp=args.profile_mtp, kwargs=kwargs)

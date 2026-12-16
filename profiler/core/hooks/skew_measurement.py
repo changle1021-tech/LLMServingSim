@@ -2,6 +2,7 @@
 
 from collections import Counter
 from contextlib import contextmanager
+from inspect import signature
 import math
 
 
@@ -76,9 +77,11 @@ def _verified_builder_outputs(runner, requests, state_layers):
                     had_local = "build" in vars(builder)
                     local = vars(builder).get("build")
 
-                    def build(*args, _original=original, **kwargs):
-                        # GPUModelRunner passes common metadata by keyword.
-                        common = kwargs.get("common_attn_metadata")
+                    build_signature = signature(original)
+
+                    def build(*args, _original=original, _signature=build_signature, **kwargs):
+                        common = _signature.bind(*args, **kwargs).arguments.get(
+                            "common_attn_metadata")
                         if common is None:
                             raise ValueError("Missing common attention metadata at build")
                         _verify_request_geometry(common, requests)

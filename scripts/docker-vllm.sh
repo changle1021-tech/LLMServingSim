@@ -18,30 +18,30 @@
 # compile -- minutes of CPU with the GPU allocated and idle, which reads as a
 # hang.
 #
-# The official vllm/vllm-openai image already provides vllm, pydantic,
-# pyyaml, rich, and huggingface_hub. Three extras are installed on start:
-# pandas (the profiler's alpha fit and the simulator's tables), matplotlib
-# (bench plots) and datasets (the workload generators).
-#
-# Pin `nvidia-nccl-cu13` to the requirement declared by the image's
-# torch 2.13.0+cu130: nvidia-nccl-cu13==2.29.7. The stock image can contain
-# a different installed version; keep this constraint when installing extras.
-# This package pin does not select the collective backend or force NCCL-only.
+# The official vllm/vllm-openai image (v0.35.0: Python 3.14, CUDA 13.2.1,
+# FlashInfer 0.7.6.post1) already provides vllm, torch, pydantic, pyyaml,
+# rich, and huggingface_hub. Three extras are installed on start: pandas (the
+# profiler's alpha fit and the simulator's tables), matplotlib (bench plots)
+# and datasets (the workload generators). Leave the image's pre-installed
+# torch and CUDA/NCCL packages untouched rather than pinning older cu130
+# wheels.
 #
 # scripts/patches/ is applied after the installs -- every .py in the directory,
 # unconditionally. Each is idempotent. The retained correctness fix is:
 #
-#   vllm_m3_mtp_layer_name.py    separates MiniMax-M3's MTP layer-name prefix;
-#                                its registered CUDA implementation still
-#                                collides with target layer names in 0.31.0
-# The SM120 sparse-MLA fix is already upstream in 0.31.0; its backport is removed.
+#   vllm_m3_mtp_layer_name.py    separates MiniMax-M3's MTP layer-name prefix
+#                                if the installed implementation still collides
+#                                with target layer names (no-op if upstream
+#                                already separates it).
 #
 # The other two are optional instruments, inert unless their environment
 # variable is set. The launcher does not enable either observer:
 #
 #   vllm_step_shape_log.py       VLLM_STEP_SHAPE_LOG -- per-step shape and
-#                                CPU-entry interval, not GPU step duration.
-#                                Python execute_model entry runs under graphs.
+#                                CPU-entry interval on Model Runner V2 (and
+#                                legacy V1 only when present on older builds),
+#                                not GPU step duration. Python execute_model
+#                                entry runs under graphs.
 #   vllm_moe_activated_log.py    VLLM_MOE_ACTIVATED_LOG -- the distinct-expert
 #                                count on the modular router path. Enabled by
 #                                bench --record-gate-stats, or manually. Needs
@@ -85,7 +85,7 @@ docker run --name vllm_docker \
   --shm-size=16g \
   -w /workspace \
   --entrypoint /bin/bash \
-  vllm/vllm-openai:v0.31.0 \
-  -c "pip install datasets matplotlib pandas 'nvidia-nccl-cu13==2.29.7' \
+  "${VLLM_IMAGE:-vllm/vllm-openai:v0.35.0}" \
+  -c "pip install datasets matplotlib pandas \
       && for p in scripts/patches/*.py; do python3 \"\$p\"; done \
       && exec bash"

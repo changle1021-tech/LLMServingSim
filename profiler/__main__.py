@@ -195,6 +195,14 @@ def _add_common_flags(p: argparse.ArgumentParser) -> None:
                         "Default: 0.9. Sets the KV block count, which every "
                         "shot-feasibility filter is measured against, so it "
                         "changes which shots a sweep contains.")
+    p.add_argument("--enable-extensible-kv-cache",
+                   action=argparse.BooleanOptionalAction,
+                   default=None,
+                   dest="enable_extensible_kv_cache",
+                   help="Override vLLM 0.35+'s extensible KV cache. Unset "
+                        "disables it automatically during eager profiling "
+                        "when supported so dummy KV preparation sees static "
+                        "committed page geometry.")
     p.add_argument("--max-model-len", type=int, default=None,
                    dest="max_model_len",
                    help="Cap the engine's context length. Default: whatever "
@@ -544,6 +552,7 @@ def _build_profile_args(
         max_num_seqs=ns.max_num_seqs,
         block_size=getattr(ns, "block_size", None),
         gpu_memory_utilization=getattr(ns, "gpu_memory_utilization", None),
+        enable_extensible_kv_cache=getattr(ns, "enable_extensible_kv_cache", None),
         max_model_len=getattr(ns, "max_model_len", None),
         num_hidden_layers=getattr(ns, "num_hidden_layers", None),
         profile_mtp=bool(getattr(ns, "profile_mtp", False)),

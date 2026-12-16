@@ -25,10 +25,11 @@ with `python -m bench validate` also runs in the CPU-only simulator environment.
 <Tabs groupId="install-method">
   <TabItem value="docker" label="Docker (recommended)" default>
 
-The Docker path uses the official `vllm/vllm-openai:v0.31.0` image,
-which already contains vLLM, PyTorch, and all CUDA dependencies.
+The Docker path uses the official `vllm/vllm-openai:v0.35.0` image,
+which already contains vLLM, PyTorch, Python 3.14, and CUDA 13.2.1 dependencies.
 
-That tag uses **CUDA 13** and requires a compatible NVIDIA driver. A different
+That tag uses **CUDA 13.2.1** (with FlashInfer `0.7.6.post1` and Model Runner V2
+only) and requires a compatible NVIDIA driver. A different
 CUDA image or vLLM version needs separate compatibility checks. The pin matters
 beyond the driver: every module under
 `profiler/core/hooks/` binds to a vLLM *internal* API — the MoE router,
@@ -77,13 +78,12 @@ This:
 - Mounts the Hugging Face and vLLM compile caches to share them with the host
 - Sets `--shm-size=16g` (vLLM needs this for inter-process tensors)
 - Pre-installs `pandas`, `matplotlib` and `datasets` (the alpha fit,
-  the bench plots, and the workload generators), and pins
-  `nvidia-nccl-cu13==2.29.7` to the image's Torch 2.13.0+cu130 requirement.
-  This package pin does not force NCCL-only communication
-- Applies the MiniMax-M3 MTP layer-name fix and two optional observers in
-  `scripts/patches/`. The SM120 sparse-MLA fix is already upstream in 0.31.0,
-  so its backport has been removed. Recheck registered implementations and
-  patch anchors when changing vLLM versions
+  the bench plots, and the workload generators) without pinning older cu130
+  NCCL wheels over the image's pre-installed CUDA 13.2 PyTorch stack
+- Applies the MiniMax-M3 MTP layer-name fix (no-op if upstream already separates
+  the MTP prefix) and two optional observers in `scripts/patches/` (MRV2 step
+  shape logger and modular MoE router observer). Recheck registered
+  implementations and patch anchors when changing vLLM versions
 - Drops you into `bash` at `/workspace`
 
 The container is named `vllm_docker`. Re-attach later with:
@@ -101,7 +101,7 @@ python -c "import vllm; print(vllm.__version__)"
 nvidia-smi
 ```
 
-You should see vLLM `0.31.0` and your GPU listed.
+You should see vLLM `0.35.0` and your GPU listed.
 
 ### Optional diagnostics
 
@@ -139,11 +139,14 @@ From the repo root:
 
 This:
 
-- Creates the repository's `.venv` with Python 3.12, supported by vLLM 0.31.0
-- Installs `vllm==0.31.0` and requests CUDA 13 PyTorch packages with
-  `--torch-backend cu130`; use a uv version that supports this option
-- Resolves `datasets`, `matplotlib`, `pandas` and Torch's
-  `nvidia-nccl-cu13==2.29.7` pin in the same installation transaction
+- Creates the repository's `.venv` with Python 3.14 by default (matching the
+  official vLLM 0.35.0 container; override with `PYTHON_VERSION=3.12` if needed)
+- Installs the CUDA 13.2 wheel for `vllm==0.35.0` from the versioned vLLM
+  index and matches it with PyTorch using `--torch-backend cu132`.
+  `TORCH_BACKEND=cu130` selects the CUDA 13.0 vLLM index and the matching
+  PyTorch packages from PyPI.
+- Resolves `datasets`, `matplotlib`, and `pandas` in the same installation
+  transaction without pinning stale cu130 NCCL versions
 - Applies the same namespace fix and inert-by-default observers as Docker
 
 Activate the venv before running profiler / bench:
@@ -163,7 +166,7 @@ You should see vLLM `0.31.0` and your GPU.
 
 **Bare-metal caveats**
 
-The helper targets CUDA 13. Check the installed package versions and NVIDIA
+The helper targets CUDA 13.2 (`cu132`). Check the installed package versions and NVIDIA
 driver compatibility before running it on a new host; Python package
 resolution alone does not verify CUDA library loading or model execution.
 

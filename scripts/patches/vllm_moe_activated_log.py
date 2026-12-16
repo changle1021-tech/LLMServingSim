@@ -68,7 +68,7 @@ def patch_file(path):
         return "already patched"
     lines = src.split("\n")
     for i, line in enumerate(lines):
-        if line.strip() != "def select_experts(":
+        if not line.strip().startswith("def select_experts("):
             continue
         j = i
         while j < len(lines) and not lines[j].rstrip().endswith(":"):
@@ -102,9 +102,12 @@ def main():
     target = (Path(vllm.__file__).parent / "model_executor" / "layers"
               / "fused_moe" / "router" / "fused_moe_router.py")
     if not target.exists():
-        print("[moe-activated-log] missing %s" % target)
+        print("[moe-activated-log] missing %s" % target, file=sys.stderr)
         return 1
-    print("[moe-activated-log] %s: %s" % (target.name, patch_file(target)))
+    status = patch_file(target)
+    print("[moe-activated-log] %s: %s" % (target.name, status))
+    if status != "already patched" and not status.startswith("patched "):
+        return 1
     return 0
 
 
